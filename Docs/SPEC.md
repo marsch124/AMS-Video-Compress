@@ -1,4 +1,4 @@
-# AMS Video Compress: specification (0.2)
+# AMS Video Compress: specification (0.3)
 
 ## 1. Purpose
 Make videos smaller without thinking about technical settings. Mac is the main device; the same app runs on iPad and iPhone.
@@ -16,6 +16,8 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 - Format = picture size (8K, 4K, Full HD, HD, otherwise the shorter side, such as 1440p), packing (H.264, HEVC, ProRes …) and kind of file. The packing of a Photos video is read when its row is seen, only if the video lies on the device; otherwise it is left out until the video is made. The new format is read from the new video itself. New videos are always HEVC in a MOV file.
 - The two sorting buttons are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
 - Slow motion, Cinematic and Spatial videos carry a lock and cannot be ticked: they would lose what makes them special.
+
+- 0.3, a video that is only in the cloud (Mac): its row says “In the cloud” and has a Fetch button beside it. Fetch asks the system to load the file (any cloud that works through the Finder), shows the percentage when the system tells it, else a turning wheel, and Stop ends it. Before it starts, the app checks for free space (the video plus 1 GB). When the file is here it is read like any other and can be ticked; it is not ticked by itself. A click on the row asks “Fetch this video?” with its weight first. A fetch that fails says why.
 
 ## 2b. Share
 - The extension only fills a folder that it and the app may open (app group, `Inbox`), under a hidden name first, so half a video is never seen. Parts left by a cut-off Share go after a day.
@@ -38,6 +40,8 @@ Three columns: the videos, with Add videos under them; the sizes, with Add to qu
 - Figures before the run are estimates. Format: HEVC; HDR stays for single videos, joined videos become standard colour.
 - Exact limits, bit rates and rules: `Core/Sources/VideoCore/Sizes.swift`, with tests.
 
+- 0.3: Best, iPad and iPhone are one quality with three limits for the picture (short side 2160, 1440, 1080). The data rate is taken from the smallest of the three the new picture fits in, so a video that is no bigger than a limit gives exactly the same plan in every size above it (a Full HD video: Best = iPad = iPhone). The card of the bigger size then reads “Same video as iPhone” (or iPad), and the two cannot be ticked together: the app says they give the same video. Memory (720, a thriftier rate) and Under are not part of this.
+
 ## 4. Compare
 - About 6 seconds from the play line are really compressed in the chosen size and played together with the old video.
 - Slide (a white line to drag) or side by side; zoom 100, 200, 400 %, drag to move.
@@ -49,6 +53,21 @@ Three columns: the videos, with Add videos under them; the sizes, with Add to qu
 - In Photos the name is the file name of the new video (seen in its info; Photos shows no names under pictures). Photos: a tag is an album. Files on the Mac: a Finder tag.
 - Join makes one video of all ticked ones, in the order set by dragging, oldest first to begin with.
 
+- 0.3, a name after the run: every finished size on the card of the two questions has a Name button; it opens the same page. Save renames each saved size of that video (“name + size word”) and sets its tags. A file is renamed in its folder (“Boat 2” when the name is taken; tags replace its Finder tags on the Mac). A video in Photos cannot be renamed there: when the name changed, its file is written out of Photos, saved as a new video under the new name with date, place, favourite, albums and (Mac) the keyword of the first copy, and the first copy is removed, for which Photos asks. If the user says no, both stay and the app says “The copy with the old name is still in Photos”. Only tags changed: the video is added to those albums, nothing is saved again. While this runs the card shows “Giving the new name” and its buttons wait. A size that is being written to its place in that very moment keeps its old name, and the app says so.
+
+## 5b. The app's line in every new video (0.3)
+- Every new video carries “Compressed with AMS Video Compress” in its caption (QuickTime description) and in its keywords tag, each only once, added to what the old video had there. Photos takes the caption over when the video is saved (checked on the simulator, 28 Dec 2026): it shows in the video's info on iPhone, iPad and Mac and is found by search.
+- Photos takes NO keyword from a video file (four ways of writing it were tried, 28 Dec 2026; from pictures it does), and its library gives apps no way to set one. So on the Mac the app asks Photos itself by script, after saving: the keyword is added to those the video has. For this the Mac app may send Apple events to Photos only (entitlements: automation, scripting target com.apple.Photos library.read-write, and the apple-events exception for com.apple.Photos); macOS asks the user once. Photos is opened hidden when it is not running. Not allowed, or no answer after four tries: the row says “Saved, without the keyword”, and once the app says where to allow it (System Settings › Privacy & Security › Automation). iPhone and iPad have no keywords in Photos.
+
+- 0.3, rules found by the second reviewer and built in the same version:
+  - Renames after the run go one after the other, and each size is read again when its turn comes; a second name given quickly never saves the same Photos video twice. While one runs, every Name button waits; Done, Not now and Keep old stay usable.
+  - A taken file name gets its number before the size word (“Boat 2 iPhone”), and that real name is shown.
+  - The Photos re-save copies date, place, favourite, hidden and albums. A title, caption or keyword the user gave the first copy inside Photos is not readable by apps and does not come along; the name page says so.
+  - Tags taken off: on a video that stays where it is, it leaves the album of that tag; on a re-saved one, that album is not copied.
+  - A file whose folder is no longer the save folder cannot be renamed by the sandboxed Mac app: the message says so and names the folder.
+  - Mac keyword: the permission is asked away from the main thread (the system question may stay open for minutes; the app goes on working), the script itself runs on the main thread with an 8 second limit. Videos still waiting are kept (at most 30) and asked for again at the next start; a refusal is not asked again for that video. The note “Saved, without the keyword” is only written when the job still points at that same video.
+  - Stop during a fetch sends a still cloud-only file back (evict), so the system stops loading it. A look through the Mac that began before a fetch ended does not show the fetched video as “In the cloud” again.
+  - The total counts a video once when two ticked sizes give the same plan for it.
 ## 6. Queue
 - One card per old video, with a full-colour bar for each size (the bar fills while it is made): its symbol, weight and its percentage, "Next", a tick, or why it was left out. A video stands in one part only: Running, Waiting or Done. The count on Waiting and on the iPhone tab counts videos.
 - One new video is made at a time. Dragging the handle moves a video with all its sizes; the cross takes one size out. Pause, Go on, Stop (Stop leaves the running size out; the next one starts; with several sizes the button names it).
@@ -63,6 +82,8 @@ Three columns: the videos, with Add videos under them; the sizes, with Add to qu
 - A new video that was thrown into the Trash, or has another size than the one made, does not count as saved.
 - An old video is offered only when all its copies in the run are made and no other job still needs it.
 
+- 0.3: on the card, each finished size says where it is: “In Photos, beside the old one: 16 Jun 2026” (the day it is sorted under), “In the folder …” on the Mac, “In Files, in Compress” on iPhone and iPad.
+
 ## 8. Where new videos go
 - From Photos: into Photos, with date, place, favourite and albums of the old one.
 - From files: Mac, Movies/AMS Video Compress or a folder chosen in Settings; iPhone and iPad, the app's folder in Files. Dates are kept. If the chosen folder is not there, the job stops and says so; nothing is saved in another place.
@@ -73,4 +94,4 @@ Three columns: the videos, with Add videos under them; the sizes, with Add to qu
 - Nothing is sent anywhere else, except asking Apple for place names.
 
 ## 10. Test switches
-`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; `-inbox:<folder>` uses that folder as the Share box (kept copies in `<folder>-app`); on the Mac `-mac:<folder>` as the allowed folder, `-quiet` and `-shot:<file>`.
+`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; `-inbox:<folder>` uses that folder as the Share box (kept copies in `<folder>-app`); on the Mac `-mac:<folder>` as the allowed folder, `-quiet` and `-shot:<file>`; `-cloud:<part of a name>` shows that video as if it were only in the cloud. With `-demo`, what is known about Mac videos is kept in its own file (mac-facts-demo.json).

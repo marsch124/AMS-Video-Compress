@@ -1,0 +1,4 @@
+Your findings from 28 December.
+1. Tick a video, one size, Add to queue. When it is done, the card says where the new video is. Tap Name on its row, give a name, Save. For a video in Photos, Photos asks to remove the first copy: say yes.
+2. Open the new video in Photos and swipe up: its caption says "Compressed with AMS Video Compress".
+3. Tick a Full HD video: Best and iPad now say "Same video as iPhone" and show the same weight.

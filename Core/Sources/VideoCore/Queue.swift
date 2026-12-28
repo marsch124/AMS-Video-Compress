@@ -87,6 +87,10 @@ public enum Queue {
         let late = g.filter { $0.state == .done || saving.contains($0.id) }.count
         return (jobs.map { j in var j = j; if open.contains(j.id) { j.name = "\(base) \(word(j.choice))"; j.tags = tags }; return j }, open.count, late)
     }
+    /// The sizes of this video that are made and saved: a new name reaches them by renaming the saved video itself.
+    public static func saved(_ jobs: [Job], _ id: UUID, saving: Set<UUID>) -> [Job] {
+        (groups(jobs).first { $0.contains { $0.id == id } } ?? []).filter { $0.state == .done && $0.made != nil && !saving.contains($0.id) }
+    }
     /// Where a card stands: each video is in exactly one part of the list.
     public static func state(_ group: [Job]) -> JobState {
         if group.contains(where: { $0.state == .running }) { return .running }

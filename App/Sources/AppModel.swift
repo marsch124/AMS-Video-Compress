@@ -105,7 +105,14 @@ final class AppModel {
     func ownTitle(_ v: VideoItem) -> String { placeNames[v.id] ?? v.title }
 
     func toggle(_ v: VideoItem) {
-        if v.special == Library.cloudWord { message = "This video is only in the cloud. Open it once in Finder; then it can be made smaller here."; return }
+        if v.special == Library.cloudWord {
+            #if os(macOS)
+            if fetchingFiles[v.id] != nil { message = "This video is being fetched. You can tick it as soon as it is on this Mac." } else { fetchAsk = v }
+            #else
+            message = "This video is only in the cloud. Open it once in Files; then it can be made smaller here."
+            #endif
+            return
+        }
         if let why = v.special { message = "\(why) videos lose what makes them special when they are made smaller, so the app leaves them as they are."; return }
         if let i = selected.firstIndex(of: v.id) { selected.remove(at: i); if focus == v.id { focus = selected.first } }
         else { selected.append(v.id); focus = v.id }
@@ -190,12 +197,43 @@ final class AppModel {
         macTask = Task.detached(priority: .userInitiated) { [weak self] in
             await Library.mac(roots, have: have) { items, over, keys, unread, silent in
                 guard let self, !Task.isCancelled else { return }
-                if over { self.macItems = items.filter { !self.macGone.contains($0.id) }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
+                if over { self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
                 else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.macItems += new } }
             }
         }
     }
+
+    // MARK: A video that is only in the cloud
+
+    private var fetchTasks: [String: Task<Void, Never>] = [:]
+    /// Loads the video onto this Mac; then its row is like any other and can be ticked.
+    func fetch(_ v: VideoItem) {
+        guard v.special == Library.cloudWord, fetchTasks[v.id] == nil, case .file(let b, let path) = v.place else { return }
+        let u = Library.url(b, path: path)
+        guard Library.hasRoom(toFetch: v.facts.bytes, at: u) else { message = "There is not enough free space on this Mac to fetch this video (\(Words.size(v.facts.bytes)))."; return }
+        fetchingFiles[v.id] = 0
+        fetchTasks[v.id] = Task { [weak self] in
+            var fault: String?
+            do { try await Library.fetch(v.place) { p in Task { @MainActor in if self?.fetchingFiles[v.id] != nil { self?.fetchingFiles[v.id] = p } } } }
+            catch { fault = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
+            guard let self else { return }
+            self.fetchingFiles[v.id] = nil; self.fetchTasks[v.id] = nil
+            if Task.isCancelled { return }
+            if let fault { self.message = "The video could not be fetched. \(fault)"; return }
+            // Now it can be read: its length, picture size and format.
+            guard let fresh = await Library.item(file: u) else { self.message = "The video is on this Mac now, but it cannot be read as a video."; return }
+            self.fetched[v.id] = fresh
+            if let i = self.macItems.firstIndex(where: { $0.id == v.id }) { self.macItems[i] = fresh }
+        }
+    }
+    /// Fetched while the app runs: a look through the Mac that began before must not show them as "in the cloud" again.
+    private var fetched: [String: VideoItem] = [:]
+    func stopFetch(_ v: VideoItem) { fetchTasks[v.id]?.cancel() }
     #endif
+    /// How far each fetch from the cloud is (Mac): 0 = no figure yet.
+    var fetchingFiles: [String: Double] = [:]
+    /// The row of a cloud video was clicked: the app asks before it loads gigabytes.
+    var fetchAsk: VideoItem?
     private func tidySelection() {
         selected.removeAll { index[$0] == nil }; if let f = focus, index[f] == nil { focus = selected.first }
     }
@@ -316,9 +354,25 @@ final class AppModel {
     func plan(_ v: VideoItem, _ c: SizeChoice) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !(clip(v).from > 0 || clip(v).to != nil)) }
     func total(_ c: SizeChoice) -> Int64 { picked.reduce(0) { $0 + ((try? plan($1, c).get().bytes) ?? 0) } }
     var oldTotal: Int64 { picked.reduce(0) { $0 + $1.facts.bytes } }
-    var newTotal: Int64 { sizes.reduce(0) { $0 + total($1) } }
+    /// Two ticked sizes that give the same video count once: only one of them is made.
+    var newTotal: Int64 {
+        picked.reduce(0) { sum, v in
+            var seen: [Plan] = []
+            for c in SizeChoice.allCases where sizes.contains(c) { if let p = try? plan(v, c).get(), !seen.contains(p) { seen.append(p) } }
+            return sum + seen.reduce(0) { $0 + $1.bytes }
+        }
+    }
+    /// Best, iPad and iPhone only limit how big the picture may be. For the ticked videos this size gives exactly the same new video as that smaller one.
+    func sameAs(_ c: SizeChoice) -> SizeChoice? {
+        let lower: [SizeChoice] = c == .best ? [.iphone, .ipad] : c == .ipad ? [.iphone] : []
+        guard !lower.isEmpty, !picked.isEmpty else { return nil }
+        let mine = picked.map { try? plan($0, c).get() }
+        guard mine.contains(where: { $0 != nil }) else { return nil }
+        return lower.first { l in picked.map { try? plan($0, l).get() } == mine }
+    }
     func toggle(_ c: SizeChoice) {
         if sizes.contains(c) { sizes.remove(c) }
+        else if let twin = sizes.first(where: { sameAs(c) == $0 || sameAs($0) == c || (sameAs(c) != nil && sameAs(c) == sameAs($0)) }) { message = "\(c.word) and \(twin.word) give exactly the same video here, because the picture of the old one is not bigger. One of them is enough." }
         else if sizes.count < 2 { sizes.insert(c) }
         else { message = "Two sizes at most. Take one off first." }
     }
@@ -345,9 +399,125 @@ final class AppModel {
     private func name(_ base: String, _ c: SizeChoice) -> String { "\(base) \(c.word)" }
     /// A new name and tags for a video in the queue: for every size of it that is not saved yet.
     func rename(_ id: UUID, _ base: String, tags: [String]) {
+        let done = Queue.saved(jobs, id, saving: saving)
         let r = Queue.rename(jobs, id, to: base, tags: tags, saving: saving) { $0.word }
         jobs = r.jobs
-        if r.late > 0 { late = r.changed == 0 ? "This video is saved already, under its old name." : "\(r.late == 1 ? "One size was" : "\(r.late) sizes were") saved already, under the old name." }
+        // Finished and being written to its place in this very moment: too late for now.
+        if r.late > done.count { late = "One size is being saved just now, under the old name. Give the name once more when it is done." }
+        guard !done.isEmpty else { return }
+        // One after the other: a second name given quickly must find what the first one left, not save the same video twice.
+        let ids = done.map(\.id), before = renameTask
+        for j in done where lastKnown[j.id] == nil { lastKnown[j.id] = j }
+        renames += 1; renaming = true
+        renameTask = Task { [weak self] in
+            await before?.value
+            await self?.renameSaved(ids, base, tags)
+            guard let self else { return }
+            self.renames -= 1; self.renaming = self.renames > 0
+            if self.renames == 0 { self.lastKnown = [:] }
+        }
+    }
+    private var renameTask: Task<Void, Never>?
+    private var renames = 0
+    /// The jobs being renamed, as last known: the card may be closed while the names are still given.
+    private var lastKnown: [UUID: Job] = [:]
+    /// First copies in Photos that still wait to be removed after a rename; kept, so a closed app does not forget them.
+    private var spareOwed: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "spareOwed") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "spareOwed") }
+    }
+    /// At the start: the app was closed while it gave a new name, and the copy with the old name is still in Photos.
+    func settleSpares() async {
+        guard !AppModel.isDemo, photoAccess == .authorized || photoAccess == .limited else { return }
+        let left = spareOwed.filter { Library.photo($0) != nil }; spareOwed = []
+        guard !left.isEmpty else { return }
+        let gone = await Library.remove(left.map { .photos(id: $0) })
+        if gone.count < left.count { await say(left.count - gone.count == 1 ? "A copy with the old name is still in Photos, from the last time a name was given." : "\(left.count - gone.count) copies with the old name are still in Photos, from the last time a name was given.") }
+    }
+    /// A message for the user; with a page open it waits until the page is gone (the system refuses an alert under a page).
+    private func say(_ text: String) async {
+        if sheet != nil { late = [late, text].compactMap { $0 }.joined(separator: " "); return }
+        try? await Task.sleep(for: .milliseconds(700))
+        if sheet != nil { late = [late, text].compactMap { $0 }.joined(separator: " ") } else { message = [message, text].compactMap { $0 }.joined(separator: " ") }
+    }
+    #if os(macOS)
+    /// Mac: the keyword on a new video in Photos. On its own, so a question of the system never holds up the queue.
+    private func keyword(_ job: UUID?, _ place: Place?) {
+        guard !AppModel.isDemo, case .photos(let id)? = place else { return }
+        // Written down first: if the app is closed before Photos answered, it is asked again at the next start.
+        PhotosKeyword.owe(id)
+        // One after the other: each asks Photos on the main thread, and a Photos that does not answer is not asked again in this run.
+        let before = keywordTask
+        keywordTask = Task { [weak self] in
+            await before?.value
+            if await PhotosKeyword.give(id) {
+                guard let self else { return }
+                for j in self.jobs where j.made == place && j.note == "Saved, without the keyword" { self.set(j.id) { $0.note = "" } }
+                return
+            }
+            // Renamed meanwhile: this copy is gone, and the new one is asked for on its own.
+            if let job { self?.set(job) { if $0.made == place, $0.note.isEmpty { $0.note = "Saved, without the keyword" } } }
+            if let a = PhotosKeyword.takeAdvice() { await self?.say(a) }
+        }
+    }
+    private var keywordTask: Task<Void, Never>?
+    /// At the start: videos whose keyword Photos has not taken yet, and first copies a rename left behind.
+    func settleKeywords() {
+        guard !AppModel.isDemo, photoAccess == .authorized || photoAccess == .limited else { return }
+        for id in PhotosKeyword.owed() { if Library.photo(id) == nil { PhotosKeyword.settle(id) } else { keyword(nil, .photos(id: id)) } }
+    }
+    #endif
+    /// Saved videos are being renamed: their card waits.
+    var renaming = false
+    /// A new name after the run: the saved video itself is renamed, each size of it.
+    private func renameSaved(_ ids: [UUID], _ base: String, _ tags: [String]) async {
+        var notes: [String] = [], spare: [Place] = []
+        for id in ids {
+            // As it is now, not as it was when the name was typed.
+            // The card may be closed meanwhile: the name is still given, from what was last known of the video.
+            guard var j = jobs.first(where: { $0.id == id }) ?? lastKnown[id], j.state == .done, let made = j.made else { continue }
+            let new = name(base, j.choice)
+            guard new != j.name || tags != j.tags else { continue }
+            let dropped = j.tags.filter { t in !tags.contains { $0.caseInsensitiveCompare(t) == .orderedSame } }
+            do {
+                let r = try await Library.rename(made, base: base, word: j.choice.word, nameChanged: new != j.name, tags: tags, dropped: dropped, tagsChanged: tags != j.tags)
+                set(id) { $0.name = r.name ?? new; $0.tags = tags; $0.made = r.place; if r.spare != nil, $0.note == "Saved, without the keyword" { $0.note = "" } }
+                j.name = r.name ?? new; j.tags = tags; j.made = r.place; lastKnown[id] = j
+                if let s = r.spare { spare.append(s); if case .photos(let old) = s { spareOwed.append(old) } }
+                if !r.note.isEmpty, !notes.contains(r.note) { notes.append(r.note) }
+                #if os(macOS)
+                if r.spare != nil { keyword(id, r.place) }
+                #endif
+            } catch { notes.append("\(j.name) keeps its name: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)") }
+        }
+        // The first copies in Photos go, all in one question of Photos. A no leaves both, and the app says so.
+        if !spare.isEmpty {
+            let gone = await Library.remove(spare)
+            // Answered, yes or no: nothing is owed any more.
+            let asked = spare.compactMap { if case .photos(let id) = $0 { id } else { nil } }
+            spareOwed.removeAll { asked.contains($0) }
+            #if os(macOS)
+            for case .photos(let id) in gone { PhotosKeyword.settle(id) }
+            #endif
+            if gone.count < spare.count { notes.append(spare.count - gone.count == 1 ? "The copy with the old name is still in Photos" : "\(spare.count - gone.count) copies with the old name are still in Photos") }
+        }
+        photosChanged = true
+        if !notes.isEmpty { await say(notes.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")) }
+    }
+    /// Where a new video was saved, in words for its row.
+    func whereSaved(_ j: Job) -> String? {
+        switch j.made {
+        case .photos?:
+            let day = j.clips.first.flatMap { item($0.id)?.date }?.formatted(.dateTime.day().month(.abbreviated).year())
+            return day.map { "In Photos, beside the old one: \($0)" } ?? "In Photos, beside the old one"
+        case .file(_, let p)?:
+            #if os(macOS)
+            return "In the folder " + URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent
+            #else
+            return "In Files, in Compress"
+            #endif
+        case nil: return nil
+        }
     }
     /// Told when the name sheet is gone: an alert under an open sheet is refused by the system.
     var late: String?
@@ -462,6 +632,9 @@ final class AppModel {
             let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)
             set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note }
             Library.saving(j.id, nil); breaks = 0
+            #if os(macOS)
+            keyword(j.id, made)
+            #endif
         } catch EngineError.stopped { set(j.id) { $0.state = .skipped; $0.note = "Stopped" } }
         catch EngineError.interrupted { breaks += 1; set(j.id) { $0.state = .waiting }; return false }
         catch EngineError.refused(let r) { set(j.id) { $0.state = .skipped; $0.note = r.words } }

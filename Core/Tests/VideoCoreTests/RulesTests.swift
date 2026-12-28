@@ -103,6 +103,28 @@ final class RulesTests: XCTestCase {
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(j), as: UTF8.self).contains("before")); XCTAssertEqual(try JSONDecoder().decode(Job.self, from: JSONEncoder().encode(j)), j)
     }
 
+    // MARK: 0.3
+
+    /// A Full HD video is the same video in Best, iPad and iPhone: one figure, not three that differ by a few MB.
+    func testSamePictureIsTheSameVideo() {
+        let hd = VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 900, bytes: 2_000_000_000)
+        XCTAssertEqual(plan(hd, .best), plan(hd, .iphone)); XCTAssertEqual(plan(hd, .ipad), plan(hd, .iphone)); XCTAssertNotEqual(plan(hd, .memory), plan(hd, .iphone))
+        let mid = VideoFacts(width: 2560, height: 1440, fps: 30, seconds: 900, bytes: 3_000_000_000)
+        XCTAssertEqual(plan(mid, .best), plan(mid, .ipad)); XCTAssertNotEqual(plan(mid, .ipad), plan(mid, .iphone))
+        XCTAssertNotEqual(plan(lake, .best), plan(lake, .ipad))
+    }
+    func testCaptionKeywordsAndFreeName() {
+        XCTAssertEqual(Words.caption(old: nil), Words.madeBy); XCTAssertEqual(Words.caption(old: "Lake"), "Lake · " + Words.madeBy); XCTAssertEqual(Words.caption(old: Words.caption(old: "Lake")), "Lake · " + Words.madeBy)
+        XCTAssertEqual(Words.keywords(old: "Travel, boat"), "Travel, boat, " + Words.madeBy); XCTAssertEqual(Words.keywords(old: Words.keywords(old: " ")), Words.madeBy)
+        XCTAssertEqual(Words.freeName("Boat") { _ in false }, "Boat"); XCTAssertEqual(Words.freeName("Boat") { ["Boat", "Boat 2"].contains($0) }, "Boat 3")
+    }
+    func testSavedSizesAreRenamedToo() {
+        let run = UUID(), clip = Clip(id: "a", place: .photos(id: "a"))
+        var j = [SizeChoice.best, .iphone, .memory].map { Job(run: run, clips: [clip], name: "Lake \($0.rawValue)", tags: [], choice: $0, limitMB: 1, oldBytes: 1, planBytes: 1) }
+        j[0].state = .done; j[0].made = .photos(id: "n0"); j[1].state = .done; j[1].made = .photos(id: "n1"); j[2].state = .failed
+        XCTAssertEqual(Queue.saved(j, j[2].id, saving: []).map(\.id), [j[0].id, j[1].id]); XCTAssertEqual(Queue.saved(j, j[0].id, saving: [j[1].id]).map(\.id), [j[0].id]); XCTAssertEqual(Queue.saved(j, UUID(), saving: []), [])
+    }
+
     // MARK: 0.2: the videos on this Mac, and Share
 
     private func temp() throws -> URL { let d = FileManager.default.temporaryDirectory.appendingPathComponent("vc-" + UUID().uuidString); try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); addTeardownBlock { try? FileManager.default.removeItem(at: d) }; return d.resolvingSymlinksInPath() }

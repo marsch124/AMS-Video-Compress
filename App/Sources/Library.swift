@@ -19,9 +19,10 @@ struct VideoItem: Identifiable, Equatable {
 }
 
 enum LibraryError: LocalizedError {
-    case gone, cloud(String), folder
+    case gone, cloud(String), folder, locked(String)
     var errorDescription: String? {
         switch self {
+        case .locked(let f): "the app may no longer change the folder \(f) (another folder for new files was chosen since). Give the name in Finder, or choose \(f) again in Settings"
         case .gone: "The video is not there any more."
         case .folder: "The folder for new files is not there. Choose one in Settings."
         case .cloud(let s): "The video could not be fetched from iCloud. \(s)"
@@ -38,6 +39,19 @@ final class Fetch: @unchecked Sendable {
     func end(_ r: Result<OpenVideo, Error>) { lock.lock(); let k = c; c = nil; lock.unlock(); k?.resume(with: r) }
     func cancel() { lock.lock(); off = true; let i = id; lock.unlock(); if let i { PHImageManager.default().cancelImageRequest(i) }; end(.failure(EngineError.stopped)) }
 }
+
+/// Fetched in this run of the app (for `-cloud`, the pretended cloud of tests).
+enum Fetched { nonisolated(unsafe) static var all = Set<String>() }
+
+#if os(macOS)
+/// Listens to how far the system is with loading one file.
+final class FetchWatch: @unchecked Sendable {
+    private let told: @Sendable (Double) -> Void; private var seen: NSKeyValueObservation?; private let lock = NSLock()
+    init(_ told: @escaping @Sendable (Double) -> Void) { self.told = told }
+    func take(_ p: Progress) { let o = p.observe(\.fractionCompleted, options: [.initial, .new]) { [told] p, _ in told(min(max(p.fractionCompleted, 0), 1)) }; lock.lock(); seen = o; lock.unlock() }
+    func drop() { lock.lock(); seen = nil; lock.unlock() }
+}
+#endif
 
 /// Tells when something changed in Photos.
 final class PhotosWatch: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
@@ -92,7 +106,8 @@ enum Library {
 
     /// What was read from a file once, so the next look through the Mac is quick.
     struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data?; var codec: String? }
-    static let knownFile = support.appendingPathComponent("mac-facts.json")
+    /// Tests and pictures keep their own: a look through invented folders must not wipe what is known of the real ones.
+    static let knownFile = support.appendingPathComponent(LaunchArg.has("-demo") ? "mac-facts-demo.json" : "mac-facts.json")
 
     /// `have`: what is listed already, by key. Gives rows in portions, biggest first, and at the end the whole list.
     static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String], Int) -> Void) async {
@@ -109,7 +124,8 @@ enum Library {
             // Remembered before the format was: read once more.
             if let old = k, old.codec == nil, !old.broken, old.special == nil { k = nil }
             if k == nil {
-                if f.cloudOnly { k = Known(date: f.made, special: cloudWord) }
+                // `-cloud:<part of a name>` (tests and pictures only): that video is shown as if it were only in the cloud.
+                if f.cloudOnly || (LaunchArg.has("-demo") && LaunchArg.value("-cloud").map { f.url.lastPathComponent.contains($0) } == true && !Fetched.all.contains(f.url.path)) { k = Known(date: f.made, special: cloudWord) }
                 else {
                     // No answer in 20 seconds (a sleeping network disk): left out this time, asked again the next.
                     // Three in a row from one folder: the rest of that folder is not asked now.
@@ -151,6 +167,45 @@ enum Library {
         return nil
     }
     static let cloudWord = "In the cloud"
+
+    #if os(macOS)
+    static func hasRoom(toFetch bytes: Int64, at u: URL) -> Bool {
+        guard let v = try? u.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]), let free = v.volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
+        return free > bytes + 1_000_000_000
+    }
+    /// Brings a video that is only in the cloud onto this Mac and says how far it is. Waits until it is here.
+    static func fetch(_ place: Place, told: @escaping @Sendable (Double) -> Void) async throws {
+        guard case .file(let b, let path) = place else { return }
+        let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+        try? FileManager.default.startDownloadingUbiquitousItem(at: u)
+        // The system tells how far the download is, when it knows.
+        let watch = FetchWatch(told)
+        let listener = Progress.addSubscriber(forFileURL: u) { p in watch.take(p); return { watch.drop() } }
+        defer { Progress.removeSubscriber(listener); watch.drop() }
+        // Asking to read the file makes the system load it, whatever cloud it is in, and waits for it.
+        let c = NSFileCoordinator()
+        var failed: Error?
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        var e: NSError?
+                        c.coordinate(readingItemAt: u, options: [], error: &e) { _ in }
+                        if let e { k.resume(throwing: e) } else { k.resume() }
+                    }
+                }
+            } onCancel: { c.cancel() }
+        } catch { failed = error }
+        if Task.isCancelled {
+            // Stop: the system may go on loading by itself. Sending the half-loaded video back ends that and frees the space.
+            if Walk.isCloudOnly(u.path) { try? FileManager.default.evictUbiquitousItem(at: u) }
+            throw CancellationError()
+        }
+        if let failed { throw failed }
+        Fetched.all.insert(u.path)
+        guard !Walk.isCloudOnly(u.path) else { throw LibraryError.cloud("It is still only in the cloud.") }
+    }
+    #endif
 
     static func item(file url: URL) async -> VideoItem? {
         let held = url.startAccessingSecurityScopedResource()
@@ -289,7 +344,7 @@ enum Library {
         for d in [t, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
             for n in (try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? [] {
                 let stem = (n as NSString).deletingPathExtension
-                if n.hasPrefix("compare-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
+                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
             }
         }
     }
@@ -315,26 +370,88 @@ enum Library {
             saving(job.id, .photos(id: newID))
         }
         guard !newID.isEmpty, let new = photo(newID) else { throw LibraryError.gone }
-        // Albums on their own: if they are refused (only some photos allowed), the video is still saved.
-        var note = ""
+        return (.photos(id: newID), await albums(new, like: old, tags: job.tags))
+    }
+    /// Albums on their own: if they are refused (only some photos allowed), the video is still saved.
+    /// The albums of `old`, and one album for each tag. Says so when the tags could not be given.
+    /// `dropped`: tags that were taken off. Their albums are not copied, and a video that stays where it is leaves them.
+    private static func albums(_ new: PHAsset, like old: PHAsset?, tags: [String], dropped: [String] = []) async -> String {
         do { try await PHPhotoLibrary.shared().performChanges {
             let p = new
             let mine = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            let off = { (c: PHAssetCollection) in dropped.contains { c.localizedTitle?.caseInsensitiveCompare($0) == .orderedSame } }
             var albums: [PHAssetCollection] = []
             if let old {
                 PHAssetCollection.fetchAssetCollectionsContaining(old, with: .album, options: nil).enumerateObjects { c, _, _ in
-                    if c.assetCollectionSubtype == .albumRegular { albums.append(c) }
+                    if c.assetCollectionSubtype == .albumRegular, !off(c) { albums.append(c) }
+                }
+            } else if !dropped.isEmpty {
+                PHAssetCollection.fetchAssetCollectionsContaining(p, with: .album, options: nil).enumerateObjects { c, _, _ in
+                    if c.assetCollectionSubtype == .albumRegular, off(c), c.canPerform(.removeContent) { PHAssetCollectionChangeRequest(for: c)?.removeAssets([p] as NSArray) }
                 }
             }
-            for tag in job.tags {
+            for tag in tags {
                 var found: PHAssetCollection?
                 mine.enumerateObjects { c, _, stop in if c.localizedTitle?.caseInsensitiveCompare(tag) == .orderedSame { found = c; stop.pointee = true } }
                 if let found { if !albums.contains(found) { albums.append(found) } }
                 else { PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: tag).addAssets([p] as NSArray) }
             }
             for a in albums where a.canPerform(.addContent) { PHAssetCollectionChangeRequest(for: a)?.addAssets([p] as NSArray) }
-        } } catch { if !job.tags.isEmpty { note = "Saved, but without its tags" } }
-        return (.photos(id: newID), note)
+        } } catch { if !tags.isEmpty { return "Saved, but without its tags" } }
+        return ""
+    }
+
+    // MARK: A new name for a video that is saved already
+
+    /// Files are renamed where they lie. Photos cannot rename a saved video: it is saved once more under the new name,
+    /// with everything the first copy had. Gives the place it has now.
+    /// `spare` is the first copy in Photos, which the caller removes (one question of Photos for all of them).
+    /// `name` is set when the name had to get a number because it was taken ("Boat 2 iPhone").
+    static func rename(_ made: Place, base: String, word: String, nameChanged: Bool, tags: [String], dropped: [String], tagsChanged: Bool) async throws -> (place: Place, name: String?, note: String, spare: Place?) {
+        let name = "\(base) \(word)"
+        switch made {
+        case .file(let b, let path):
+            let u = url(b, path: path), folder = u.deletingLastPathComponent()
+            // The folder's own door: the door of a file alone does not let it be renamed.
+            let door = try? newFolder(); let doorHeld = door?.startAccessingSecurityScopedResource() ?? false; defer { if doorHeld { door?.stopAccessingSecurityScopedResource() } }
+            let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+            guard FileManager.default.fileExists(atPath: u.path), !inTrash(u) else { throw LibraryError.gone }
+            var out = u, real: String?
+            let now = u.deletingPathExtension().lastPathComponent, ext = u.pathExtension.isEmpty ? "mov" : u.pathExtension
+            // Room for a number and the size word inside the 120 letters a file name may have: else two tries would be the same name.
+            let base = String(base.prefix(90)).trimmingCharacters(in: .whitespaces)
+            if nameChanged, now != Words.fileName(name) {
+                // The number goes before the size word ("Boat 2 iPhone"), so the name stays "name + size".
+                // Only other letters big or small: the file itself would stand in the way.
+                let free = Words.freeName(base) { let n = Words.fileName("\($0) \(word)"); return n.caseInsensitiveCompare(now) != .orderedSame && FileManager.default.fileExists(atPath: folder.appendingPathComponent(n + "." + ext).path) }
+                if free != base { real = "\(free) \(word)" }
+                out = folder.appendingPathComponent(Words.fileName("\(free) \(word)") + "." + ext)
+                do { if out.path != u.path { try FileManager.default.moveItem(at: u, to: out) } }
+                catch let e as CocoaError where e.code == .fileWriteNoPermission || e.code == .fileReadNoPermission { throw LibraryError.locked(folder.lastPathComponent) }
+            }
+            #if os(macOS)
+            if tagsChanged { try? (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) }
+            #endif
+            return (.file(bookmark: bookmark(out), path: out.path), real, "", nil)
+        case .photos(let id):
+            guard let first = photo(id) else { throw LibraryError.gone }
+            guard nameChanged else { return (made, nil, tagsChanged ? await albums(first, like: nil, tags: tags, dropped: dropped) : "", nil) }
+            guard let res = resource(first) else { throw LibraryError.gone }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rename-" + UUID().uuidString + ".mov")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = true
+            try await PHAssetResourceManager.default().writeData(for: res, toFile: tmp, options: o)
+            var newID = ""
+            try await PHPhotoLibrary.shared().performChanges {
+                let r = PHAssetCreationRequest.forAsset()
+                let c = PHAssetResourceCreationOptions(); c.originalFilename = Words.fileName(name) + ".mov"
+                r.addResource(with: .video, fileURL: tmp, options: c)
+                r.creationDate = first.creationDate; r.location = first.location; r.isFavorite = first.isFavorite; r.isHidden = first.isHidden
+                newID = r.placeholderForCreatedAsset?.localIdentifier ?? ""
+            }
+            guard !newID.isEmpty, let new = photo(newID) else { throw LibraryError.gone }
+            return (.photos(id: newID), nil, await albums(new, like: first, tags: tags, dropped: dropped), made)
+        }
     }
 
     /// Throws when the chosen folder is not there: a new video must never land in a hidden place.

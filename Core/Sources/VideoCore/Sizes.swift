@@ -15,6 +15,11 @@ public enum SizeChoice: String, Codable, CaseIterable, Sendable, Identifiable, H
         case .under: 2160
         }
     }
+    /// The choice that really decides the data rate for a picture of this size: the smallest of Best, iPad and iPhone it fits in.
+    func tier(side: Double) -> SizeChoice {
+        guard [.best, .ipad, .iphone].contains(self) else { return self }
+        return side <= SizeChoice.iphone.maxShortSide ? .iphone : side <= SizeChoice.ipad.maxShortSide ? .ipad : .best
+    }
     /// Bits per second for a full-size picture at 30 pictures a second (measured 28 Dec 2026: 116, 61, 38 and 15 MB a minute).
     var fullRate: Double {
         switch self {
@@ -86,7 +91,10 @@ public enum Rules {
             side = min(side, wanted)
             rate = min(rate, normalRate(v, side: side, full: SizeChoice.best.fullRate, fullSide: 2160))
         } else {
-            rate = normalRate(v, side: side, full: choice.fullRate, fullSide: choice.maxShortSide)
+            // Best, iPad and iPhone differ only in how big the picture may be. Where they give the same picture
+            // (a Full HD video in all three), they give exactly the same video, and the screen says so.
+            let by = choice.tier(side: side)
+            rate = normalRate(v, side: side, full: by.fullRate, fullSide: by.maxShortSide)
         }
         let scale = side / min(v.width, v.height)
         // Cut or joined videos are made even when nothing is won, but never heavier than they were.
@@ -160,6 +168,25 @@ public enum Words {
         case _ where t.hasPrefix("ap"): return "ProRes"
         default: return t.trimmingCharacters(in: .whitespaces).uppercased()
         }
+    }
+    /// Written into every new video, so it can be found again: the caption in Photos, and on the Mac a keyword.
+    public static let madeBy = "Compressed with AMS Video Compress"
+    /// The caption of a new video: what the old one said, then the app's line, once.
+    public static func caption(old: String?) -> String {
+        let o = (old ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return o.isEmpty ? madeBy : o.contains(madeBy) ? o : o + " · " + madeBy
+    }
+    /// The keywords of a new video: those of the old one, then the app's, none twice.
+    public static func keywords(old: String?) -> String {
+        var all: [String] = []
+        for k in (old ?? "").split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) + [madeBy] where !k.isEmpty && !all.contains(where: { $0.caseInsensitiveCompare(k) == .orderedSame }) { all.append(k) }
+        return all.joined(separator: ", ")
+    }
+    /// A file name that is not taken yet: "Boat", then "Boat 2", "Boat 3".
+    public static func freeName(_ base: String, taken: (String) -> Bool) -> String {
+        if !taken(base) { return base }
+        var n = 2; while taken("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
     }
     /// "MOV", "MP4" from a file's name.
     public static func wrap(_ fileName: String) -> String? { let e = (fileName as NSString).pathExtension.uppercased(); return e.isEmpty ? nil : e == "QT" ? "MOV" : e }

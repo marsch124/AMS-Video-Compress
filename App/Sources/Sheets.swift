@@ -14,10 +14,18 @@ struct NameSheet: View {
         save = { n, t in var e = app.edits[v.id] ?? Edit(); e.name = n.isEmpty || n == app.ownTitle(v) ? nil : n; e.tags = t; app.edits[v.id] = e }
     }
     init?(job: UUID, app: AppModel) {
-        guard let j = Queue.groups(app.jobs).first(where: { $0.contains { $0.id == job } }).map(Queue.leader), let c = j.clips.first else { return nil }
+        guard let g = Queue.groups(app.jobs).first(where: { $0.contains { $0.id == job } }) else { return nil }
+        // After the run: the name of the size whose row was clicked, never one that failed and still has an old name.
+        let j = Queue.state(g) == .done ? g.first { $0.id == job && $0.state == .done } ?? g.first { $0.state == .done } ?? g[0] : Queue.leader(g)
+        guard let c = j.clips.first else { return nil }
         place = c.place; id = c.id; date = app.item(c.id)?.date; begin = (j.baseName, j.tags)
         save = { n, t in app.rename(job, n.isEmpty ? j.baseName : n, tags: t) }
+        if Queue.saved(app.jobs, job, saving: []).contains(where: { if case .photos? = $0.made { true } else { false } }) {
+            hint = "This video is in Photos already, and Photos cannot rename a saved video. With a new name the app saves it once more and removes the first copy. Photos asks you to allow that. A title or keyword you gave it in Photos yourself does not come along."
+        }
     }
+    /// What a new name means for a video that is saved already.
+    private var hint: String?
     @State private var name = ""; @State private var tags: [String] = []; @State private var fresh = ""
     var body: some View {
         VStack(spacing: 7) {
@@ -28,6 +36,7 @@ struct NameSheet: View {
             ScrollView { VStack(spacing: 7) {
                 Thumb(place: place, id: id + "·big", width: nil, height: 180, side: 1000)
                 HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)).accessibilityIdentifier("name-field") }.card(7)
+                if let hint { Text(hint).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("name-hint") }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) { Badge(symbol: "tag.fill", colour: Look.brown); Text("Tags").font(.headline) }
                     Flow { ForEach(app.knownTags, id: \.self) { t in

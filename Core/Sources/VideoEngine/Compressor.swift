@@ -138,7 +138,7 @@ public enum Compressor {
         reader.add(pictureOut)
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        writer.metadata = try await metadataFrom.load(.metadata)
+        writer.metadata = await marked(try await metadataFrom.load(.metadata))
         writer.shouldOptimizeForNetworkUse = true
         var pressing: [String: Any] = [
             AVVideoAverageBitRateKey: plan.videoRate,
@@ -207,6 +207,21 @@ public enum Compressor {
         await work.writer.finishWriting()
         guard work.writer.status == .completed else { throw plain(work.writer.error) }
         progress(1)
+    }
+
+    /// The old video's own facts (date, place), with the app's line added to its caption and its keywords.
+    /// Photos shows the caption on every device; other apps and the Finder can read both.
+    static func marked(_ old: [AVMetadataItem]) async -> [AVMetadataItem] {
+        func text(_ id: AVMetadataIdentifier) async -> String? {
+            for m in old where m.identifier == id { if let s = try? await m.load(.stringValue), !s.isEmpty { return s } }
+            return nil
+        }
+        func item(_ id: AVMetadataIdentifier, _ v: String) -> AVMetadataItem {
+            let m = AVMutableMetadataItem(); m.identifier = id; m.value = v as NSString; m.dataType = kCMMetadataBaseDataType_UTF8 as String; m.extendedLanguageTag = "und"; return m
+        }
+        let caption = Words.caption(old: await text(.quickTimeMetadataDescription)), keys = Words.keywords(old: await text(.quickTimeMetadataKeywords))
+        return old.filter { $0.identifier != .quickTimeMetadataDescription && $0.identifier != .quickTimeMetadataKeywords }
+            + [item(.quickTimeMetadataDescription, caption), item(.quickTimeMetadataKeywords, keys)]
     }
 
     private final class Work: @unchecked Sendable {

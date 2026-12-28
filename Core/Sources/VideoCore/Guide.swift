@@ -27,6 +27,22 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.3", date: "28 Dec 2026", new: [
+            "Name after the run: when the new videos are made, each one has a Name button on the card that asks “Show the new videos?”. Name and tags can be given or changed there. A file is renamed where it lies.",
+            "A video that is in Photos already cannot be renamed by Photos. With a new name the app saves it once more under that name and removes the first copy; Photos asks you to allow that, once for all sizes. Date, place, favourite, hidden and albums come along; a title or keyword you gave the first copy in Photos yourself does not. The name page says so.",
+            "Every new video says “Compressed with AMS Video Compress” in its caption. In Photos you see it in the video’s info on every device, and you can search for it.",
+            "Mac: a new video in Photos also gets the keyword “Compressed with AMS Video Compress”. The first time, macOS asks whether the app may control Photos: choose Allow. If it is not allowed, the video is saved without the keyword and the app says so. If Photos does not answer in time, the app asks again the next time it starts.",
+            "The card after a run says where each new video is: in Photos beside the old one, with its day, or in which folder.",
+            "Mac: a video that is only in the cloud has a Fetch button beside its row. It loads the video onto the Mac and shows how far it is; Stop ends it and sends the half-loaded video back to the cloud. Then the video can be ticked like any other. A click on the row asks first.",
+        ], changed: [
+            "Best, iPad and iPhone only limit how big the picture may be. For a video that is no bigger, they now give exactly the same new video, with the same weight, and the card says “Same video as iPhone”. Before, a Full HD video showed three slightly different weights, such as 532, 543 and 537 MB.",
+            "Two sizes that give the same video can no longer be ticked together; the app says why. If they end up ticked together after you change the videos, the total counts that video once.",
+            "A name that is already taken in the folder gets a number before the size word, such as “Boat 2 iPhone”, and the card shows that name.",
+            "Tags on a video in Photos: taking a tag off now takes the video out of that tag’s album. Before, tags could only be added.",
+            "A video in the cloud no longer shows a grey cloud sign and “open it once in Finder”. Its row says “In the cloud”, and Fetch does the rest.",
+        ], fixed: [
+            "Mac: a grey frame could appear around a size card after a click. It is gone.",
+        ]),
         Entry(version: "0.2", date: "28 Dec 2026", new: [
             "Mac: Biggest and Old and big now list the videos on your Mac. Click Show the videos on this Mac once and allow your home folder, or choose another folder or disk.",
             "Each video says where it comes from: a green picture sign for Photos, a brown folder with the folder's name for a file.",

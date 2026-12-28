@@ -30,6 +30,12 @@ struct VideosPane: View {
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .folder], allowsMultipleSelection: true) { r in if case .success(let u) = r { Task { await app.add(files: u) } } }
         .onReceive(NotificationCenter.default.publisher(for: .pickFiles)) { _ in picking = true }
+        #if os(macOS)
+        .alert("Fetch this video?", isPresented: Binding(get: { app.fetchAsk != nil }, set: { if !$0 { app.fetchAsk = nil } }), presenting: app.fetchAsk) { v in
+            Button("Fetch") { app.fetch(v) }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { v in Text("It is only in the cloud. Fetch loads \(Words.size(v.facts.bytes)) onto this Mac. Then you can tick it and make it smaller.") }
+        #endif
     }
     @ViewBuilder private var sources: some View {
         VStack(spacing: 6) {
@@ -63,6 +69,16 @@ struct VideoRow: View {
     var body: some View {
         HStack(spacing: 4) {
             row
+            #if os(macOS)
+            if v.special == Library.cloudWord {
+                if let part = app.fetchingFiles[v.id] {
+                    if part > 0 { Text("\(Int(part * 100)) %").font(.callout.bold()).monospacedDigit().accessibilityIdentifier("fetch-part") } else { ProgressView().controlSize(.small).help("Fetching from the cloud") }
+                    Button { app.stopFetch(v) } label: { SymbolLabel("Stop", "stop.fill") }.buttonStyle(Pill(colour: Look.plum)).accessibilityIdentifier("fetch-stop")
+                } else {
+                    Button { app.fetch(v) } label: { SymbolLabel("Fetch", "icloud.and.arrow.down") }.buttonStyle(Pill(colour: Look.act)).help("Loads this video from the cloud onto this Mac").accessibilityIdentifier("fetch")
+                }
+            }
+            #endif
             if v.place.isCopy { Button { app.dropCopy(v) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.plum) }.buttonStyle(.plain).accessibilityLabel("Take out of the list").help("Take out of the list").accessibilityIdentifier("drop-copy") }
         }
     }
@@ -91,7 +107,7 @@ struct VideoRow: View {
         }
     }
     private var row: some View {
-        let on = app.selected.contains(v.id)
+        let on = app.selected.contains(v.id), cloud = v.special == Library.cloudWord
         return Button { app.toggle(v) } label: {
             HStack(spacing: 8) {
                 Thumb(place: v.place, id: v.id)
@@ -99,12 +115,13 @@ struct VideoRow: View {
                     Text(app.title(v)).font(.body.weight(.semibold)).lineLimit(1)
                     // Too narrow for the whole day: the month and year; the place keeps its word.
                     ViewThatFits(in: .horizontal) { origin(facts(true)); origin(facts(false)) }.font(.caption)
-                    Text(app.format(v)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // Only in the cloud: said here; the button beside the row fetches it.
+                    Text(([cloud ? (app.fetchingFiles[v.id] != nil ? "Fetching from the cloud" : Library.cloudWord) : "", app.format(v)]).filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 2)
-                if let s = v.special { Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                if let s = v.special, !cloud { Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
                 Text(Words.size(v.facts.bytes)).font(.callout.bold()).monospacedDigit().fixedSize()
-                if v.special == nil { Tick(on: on) } else { Image(systemName: v.special == Library.cloudWord ? "icloud.and.arrow.down" : "lock.fill").foregroundStyle(.secondary).frame(width: 25) }
+                if v.special == nil { Tick(on: on) } else if !cloud { Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 25) }
             }.card(5).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("video-\(v.title)").accessibilityAddTraits(on ? .isSelected : [])
@@ -165,13 +182,13 @@ struct SizeCard: View {
             Button { app.toggle(c) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: c.symbol).font(.system(size: 28, weight: .semibold)).frame(width: 40)
-                    VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB) MB" : c.word).font(.title3.bold()); Text(app.newFormat(c) ?? c.line).font(.caption.weight(.medium)) }.lineLimit(1).minimumScaleFactor(0.8)
+                    VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB) MB" : c.word).font(.title3.bold()); Text(app.sameAs(c).map { "Same video as \($0.word)" } ?? app.newFormat(c) ?? c.line).font(.caption.weight(.medium)).accessibilityIdentifier("size-line-\(c.rawValue)") }.lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 2)
                     if !app.picked.isEmpty, c != .under { Text(words).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("size-\(c.rawValue)").accessibilityAddTraits(on ? .isSelected : [])
+            }.buttonStyle(.plain).focusEffectDisabled().accessibilityIdentifier("size-\(c.rawValue)").accessibilityAddTraits(on ? .isSelected : [])
             if c == .under { Button { app.sheet = .limit } label: { SymbolLabel("Change", "pencil").font(.subheadline.bold()).foregroundStyle(c.colour).padding(.horizontal, 7).padding(.vertical, 4).background(.white, in: RoundedRectangle(cornerRadius: 7)) }.buttonStyle(.plain).accessibilityIdentifier("limit-change") }
-            Button { app.toggle(c) } label: { Tick(on: on, onColour: true, colour: c.colour) }.buttonStyle(.plain).accessibilityHidden(true)
+            Button { app.toggle(c) } label: { Tick(on: on, onColour: true, colour: c.colour) }.buttonStyle(.plain).focusEffectDisabled().accessibilityHidden(true)
         }
         .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 7).background(c.colour, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
@@ -251,7 +268,7 @@ struct QueuePane: View {
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
-    private func nameButton(_ c: Card) -> some View { Button { app.sheet = .nameJob(c.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).accessibilityIdentifier("queue-name") }
+    private func nameButton(_ c: Card) -> some View { Button { app.sheet = .nameJob(c.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).accessibilityIdentifier("queue-name") }
     private func runningCard(_ c: Card) -> some View {
         VStack(spacing: 5) {
             face(c); lines(c)
@@ -286,22 +303,31 @@ struct QueuePane: View {
 }
 struct JobFace: View {
     let j: Job
+    /// Where the new video was saved.
+    var place: String?
     var body: some View {
         if let c = j.clips.first { Thumb(place: c.place, id: c.id) }
         VStack(alignment: .leading, spacing: 2) {
             Text(j.name).font(.body.weight(.semibold)).lineLimit(1)
             Text(["Before", Words.size(j.oldBytes), j.before].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             HStack(spacing: 5) { SizeTag(c: j.choice); Text([Words.size(j.state == .done ? j.newBytes : j.planBytes), j.after].compactMap { $0 }.joined(separator: " · ")).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8) }
+            if j.state == .done, let w = place { HStack(spacing: 3) { Image(systemName: w.hasPrefix("In Photos") ? "photo.on.rectangle" : "folder.fill"); Text(w).lineLimit(1).minimumScaleFactor(0.8) }.font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("saved-where") }
         }
         Spacer(minLength: 0)
     }
 }
 struct DoneRow: View {
+    @Environment(AppModel.self) private var app
     let j: Job
     var body: some View {
         HStack(spacing: 8) {
-            JobFace(j: j)
-            if j.state == .done { if !j.note.isEmpty { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }; Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.indigo).accessibilityLabel("Done") }
+            JobFace(j: j, place: app.whereSaved(j))
+            if j.state == .done {
+                if !j.note.isEmpty { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                // The new video can still get its name and tags now that it is made.
+                Button { app.sheet = .nameJob(j.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).accessibilityIdentifier("after-name")
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.indigo).accessibilityLabel("Done")
+            }
             else { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(j.state == .failed ? Look.alarm : .secondary).multilineTextAlignment(.trailing).frame(maxWidth: 130, alignment: .trailing) }
         }.card(5)
     }
@@ -314,6 +340,12 @@ struct AfterRun: View {
     @State private var off: Set<Place> = []
     @State private var busy = false
     let run: [Job]
+    /// One finished row with its four lines and the gap below it, in points (measured on both, 28 Dec 2026).
+    #if os(macOS)
+    static let rowHeight = 81
+    #else
+    static let rowHeight = 86
+    #endif
     var body: some View {
         let done = run.filter { $0.state == .done }, places = Queue.removable(run, all: app.jobs)
         let stage = run.map(\.asked).min() ?? 0
@@ -321,7 +353,8 @@ struct AfterRun: View {
             Hero(symbol: done.isEmpty ? "exclamationmark.circle.fill" : "checkmark.circle.fill", big: done.isEmpty ? "No new videos" : "\(done.count) new \(done.count == 1 ? "video" : "videos")", small: done.isEmpty ? "Nothing was changed" : "\(Words.size(done.reduce(0) { $0 + $1.newBytes })) in all")
             ScrollView { VStack(spacing: 5) {
                 if stage == 0 || places.isEmpty { ForEach(run) { DoneRow(j: $0) } } else { ForEach(places, id: \.self) { old($0) } }
-            } }.frame(height: min(330, CGFloat(stage == 0 || places.isEmpty ? run.count * 74 : places.count * 61))).scrollBounceBehavior(.basedOnSize)
+            } }.frame(height: min(350, CGFloat(stage == 0 || places.isEmpty ? run.count * AfterRun.rowHeight : places.count * 61))).scrollBounceBehavior(.basedOnSize)
+            if app.renaming { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Giving the new name").font(.subheadline) }.accessibilityIdentifier("renaming") }
             if done.isEmpty || (stage >= 1 && places.isEmpty) {
                 if run.flatMap(\.clips).contains(where: { $0.place.isCopy }) { Text("The old video stays in the app you shared it from.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                 Button { app.answered(run, 2) } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("after-close")
@@ -329,7 +362,7 @@ struct AfterRun: View {
                 Text(done.count == 1 ? "Show the new video?" : "Show the new videos?").font(.title2.bold()).accessibilityIdentifier("question-show")
                 HStack(spacing: 8) {
                     Button { app.answered(run, 1) } label: { SymbolLabel("Not now", "arrow.right") }.buttonStyle(Pill(colour: Look.indigo, big: true, wide: true)).accessibilityIdentifier("show-no")
-                    Button { app.answered(run, 1); app.sheet = .player(done) } label: { SymbolLabel("Show", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("show-yes")
+                    Button { app.answered(run, 1); app.sheet = .player(done) } label: { SymbolLabel("Show", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).disabled(app.renaming).accessibilityIdentifier("show-yes")
                 }
             } else {
                 let chosen = places.filter { !off.contains($0) }
@@ -337,7 +370,7 @@ struct AfterRun: View {
                 Text(where_(chosen)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack(spacing: 8) {
                     Button { app.answered(run, 2) } label: { SymbolLabel("Keep old", "archivebox.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("remove-no")
-                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel("Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy).accessibilityIdentifier("remove-yes")
+                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel("Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
                 }
             }
         }

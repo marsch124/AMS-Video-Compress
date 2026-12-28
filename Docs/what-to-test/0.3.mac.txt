@@ -1,0 +1,5 @@
+Your findings from 28 December.
+1. Tick a video from Photos, one size, Add to queue. When it is done, the card says where the new video is. Click Name on its row, give a name, Save: Photos asks to remove the first copy, say yes.
+2. The first time macOS asks whether the app may control Photos: click Allow. Then look at the new video in Photos, Info: the keyword and the caption say "Compressed with AMS Video Compress".
+3. A video with a cloud: click Fetch beside its row. It shows how far it is. When it is here, tick it.
+4. Tick a Full HD video: Best and iPad now say "Same video as iPhone" and show the same weight.

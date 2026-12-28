@@ -36,6 +36,14 @@ final class EngineTests: XCTestCase {
         let meta = try await AVURLAsset(url: out).load(.metadata)
         XCTAssertTrue(meta.contains { $0.identifier == .quickTimeMetadataLocationISO6709 })
         XCTAssertTrue(meta.contains { $0.identifier == .quickTimeMetadataCreationDate })
+        // 0.3: the app's line is in the caption and in the keywords, once, also when the video is made smaller a second time.
+        func text(_ m: [AVMetadataItem], _ id: AVMetadataIdentifier) async -> [String] { var l: [String] = []; for i in m where i.identifier == id { if let s = try? await i.load(.stringValue) { l.append(s) } }; return l }
+        let c1 = await text(meta, .quickTimeMetadataDescription), k1 = await text(meta, .quickTimeMetadataKeywords)
+        XCTAssertEqual(c1, [Words.madeBy]); XCTAssertEqual(k1, [Words.madeBy])
+        let again = await Compressor.marked(meta)
+        let c2 = await text(again, .quickTimeMetadataDescription), k2 = await text(again, .quickTimeMetadataKeywords)
+        XCTAssertEqual(c2, [Words.madeBy]); XCTAssertEqual(k2, [Words.madeBy]); XCTAssertEqual(again.count, meta.count)
+        if let keep = ProcessInfo.processInfo.environment["KEEP_NEW"] { try? FileManager.default.copyItem(at: out, to: URL(fileURLWithPath: keep)) }
     }
     func testCutAndJoin() async throws {
         let a = try await draw("a.mov"), b = try await draw("b.mov", w: 720, h: 1280), out = dir.appendingPathComponent("j.mov")

@@ -60,6 +60,8 @@
 	<string>public.app-category.video</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Adds the keyword “Compressed with AMS Video Compress” to the new videos in Photos.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Lists the videos on your desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
