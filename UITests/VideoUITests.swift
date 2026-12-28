@@ -12,7 +12,8 @@ final class VideoUITests: XCTestCase {
 
     func testQueueThenBothQuestions() {
         let a = start(["-open:queue", "-sizes:memory"])
-        see(a.staticTexts["question-show"], 90); a.buttons["show-no"].tap()
+        see(a.staticTexts["question-show"], 90); a.buttons["show-yes"].tap()
+        see(a.buttons["player-done"], 10); sleep(2); XCTAssertEqual(a.state, .runningForeground); a.buttons["player-done"].tap()
         see(a.staticTexts["question-remove"])
         a.buttons.matching(identifier: "old-row").element(boundBy: 0).tap()
         XCTAssertTrue(a.buttons["remove-yes"].label.contains("2"))

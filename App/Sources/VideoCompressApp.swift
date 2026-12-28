@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import VideoCore
 
@@ -167,6 +168,17 @@ struct RootView: View {
             #endif
         case "queue": app.addToQueue()
         case "name-queue": app.addToQueue(); try? await Task.sleep(for: .milliseconds(300)); if let j = app.waiting.last { app.sheet = .nameJob(j.id) }
+        case "play":   // the whole path to watching the new video; says what it saw
+            app.addToQueue()
+            while app.asked.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            let run = app.asked; app.answered(run, 1); app.sheet = .player(run.filter { $0.state == .done })
+            print("PLAY sheet opened"); fflush(stdout)
+            #if os(macOS)
+            try? await Task.sleep(for: .seconds(2))
+            func find(_ v: NSView?) -> AVPlayerView? { guard let v else { return nil }; return v as? AVPlayerView ?? v.subviews.lazy.compactMap { find($0) }.first }
+            let seen = NSApp.windows.lazy.compactMap { find($0.contentView) }.first
+            print("PLAY at \(seen?.player?.currentTime().seconds ?? -1) s, picture ready \(seen?.isReadyForDisplay ?? false), size \(seen?.videoBounds.size ?? .zero)"); fflush(stdout)
+            #endif
         case "remove":   // the whole path to the Trash, for a check with invented videos
             app.addToQueue()
             while app.asked.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }

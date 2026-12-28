@@ -43,6 +43,7 @@ public enum ChangeLog {
             "Only one button adds files. Add video files did the same as Add videos and is gone; on iPhone, Files is now also called Add videos.",
             "Biggest and Old and big appear only when there are videos to sort.",
         ], fixed: [
+            "Mac: the app closed by itself when you chose Show to watch the new video. It plays now.",
             "iPad: Compare opens again after the window was made wider while choosing a size.",
             "An old video is never offered for removal while another waiting copy still needs it, even after its folder was read again.",
         ]),

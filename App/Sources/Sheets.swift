@@ -114,6 +114,18 @@ struct LimitSheet: View {
 }
 
 /// The new videos, played in the app.
+/// The system's player with its buttons. On the Mac SwiftUI's own VideoPlayer must not be used: it does not load AVKit itself and ends the app (0.1, 28 Dec 2026).
+#if os(macOS)
+struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> AVPlayerView { let v = AVPlayerView(); v.controlsStyle = .inline; v.videoGravity = .resizeAspect; v.player = player; return v }
+    func updateNSView(_ v: AVPlayerView, context: Context) { if v.player !== player { v.player = player } }
+    static func dismantleNSView(_ v: AVPlayerView, coordinator: ()) { v.player?.pause(); v.player = nil }
+}
+#else
+typealias PlayerView = VideoPlayer<EmptyView>
+#endif
+
 struct PlayerSheet: View {
     @Environment(\.dismiss) private var dismiss
     let jobs: [Job]
@@ -125,7 +137,7 @@ struct PlayerSheet: View {
                 if case .file(let b, let p)? = jobs[at].made { Button { NSWorkspace.shared.activateFileViewerSelecting([Library.url(b, path: p)]) } label: { SymbolLabel("Show in Finder", "folder.fill") }.buttonStyle(Pill(colour: Look.brown)) }
                 #endif
                 Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("player-done") }
-            VideoPlayer(player: player).clipShape(RoundedRectangle(cornerRadius: 12)).overlay { if let fault { Text(fault).padding().background(.black.opacity(0.8)).foregroundStyle(.white) } }
+            PlayerView(player: player).clipShape(RoundedRectangle(cornerRadius: 12)).overlay { if let fault { Text(fault).padding().background(.black.opacity(0.8)).foregroundStyle(.white) } }
             if jobs.count > 1 { ScrollView(.horizontal) { HStack(spacing: 6) { ForEach(jobs.indices, id: \.self) { i in Button { at = i } label: { SymbolLabel(jobs[i].name, "play.fill") }.buttonStyle(Pill(colour: jobs[i].choice.colour, filled: i == at)) } } } }
         }.padding(10).background(Look.page).macSheet(860, 580)
         .task(id: at) {
