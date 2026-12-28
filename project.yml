@@ -1,0 +1,82 @@
+# XcodeGen spec: run `xcodegen generate`. ONE app for iPhone, iPad and Mac. Rules and video engine live in Core/.
+# 🚨 No real videos or names in this repository.
+name: AMSVideoCompress
+options:
+  bundleIdPrefix: com.schabbauer
+  deploymentTarget: { iOS: "26.0", macOS: "26.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: D24ENP83QQ
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  VideoCore: { path: Core }
+targets:
+  AMSVideoCompress:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources: [App/Sources, App/Resources]
+    dependencies:
+      - package: VideoCore
+    entitlements:
+      path: App/Config/App.entitlements
+      properties:
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+    settings:
+      base:
+        PRODUCT_NAME: "AMS Video Compress"
+        ICON_NAME: "AMS Video Compress"
+        "ICON_NAME[sdk=iphone*]": "Compress"
+        PRODUCT_MODULE_NAME: AMSVideoCompress
+        EXECUTABLE_NAME: AMSVideoCompress
+        PRODUCT_BUNDLE_IDENTIFIER: com.schabbauer.AMSVideoCompress
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: App/Config/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": App/Config/App-macOS.entitlements
+    info:
+      path: App/Config/Info.plist
+      properties:
+        CFBundleDisplayName: $(ICON_NAME)
+        CFBundleName: AMS Video Compress
+        CFBundleDevelopmentRegion: en
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconName: AppIcon
+        LSApplicationCategoryType: public.app-category.video
+        ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryUsageDescription: Shows your videos, saves the smaller copies, and removes old ones only when you say so.
+        NSPhotoLibraryAddUsageDescription: Saves the smaller copies in Photos.
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        BGTaskSchedulerPermittedIdentifiers: [com.schabbauer.AMSVideoCompress.queue]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Video
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.movie, public.mpeg-4, com.apple.quicktime-movie]
+        UIApplicationSupportsIndirectInputEvents: true
+        UILaunchScreen: { UIColorName: "" }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  AMSVideoCompressUITests:
+    type: bundle.ui-testing
+    supportedDestinations: [iOS, macOS]
+    sources: [UITests]
+    dependencies:
+      - target: AMSVideoCompress
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.schabbauer.AMSVideoCompressUITests
+        TEST_TARGET_NAME: AMSVideoCompress
+schemes:
+  AMSVideoCompress:
+    build: { targets: { AMSVideoCompress: all } }
+    test: { targets: [AMSVideoCompressUITests] }

@@ -1,0 +1,137 @@
+import SwiftUI
+import VideoCore
+
+@main
+struct VideoCompressApp: App {
+    @State private var app = AppModel()
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(Quiet.self) private var quiet
+    #endif
+    var body: some Scene {
+        WindowGroup {
+            RootView().environment(app).tint(Look.act)
+                .preferredColorScheme(LaunchArg.value("-look") == "dark" ? .dark : LaunchArg.value("-look") == "light" ? .light : nil)
+                .onOpenURL { u in Task { await app.add(files: [u]) } }
+                #if os(macOS)
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"]).frame(minWidth: 940, minHeight: 640)
+                #endif
+        }
+        #if os(macOS)
+        .defaultSize(width: 1180, height: 780)
+        .commands {
+            CommandGroup(replacing: .newItem) { Button("Add Videos…") { NotificationCenter.default.post(name: .pickFiles, object: nil) }.keyboardShortcut("o") }
+            CommandGroup(replacing: .appSettings) { Button("Settings…") { app.sheet = .settings }.keyboardShortcut(",") }
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+/// `-quiet`: a test copy that never shows on the screen or in the Dock; its window lies outside the screen for pictures.
+final class Quiet: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ n: Notification) { if LaunchArg.has("-quiet") { NSApp.setActivationPolicy(.accessory) } }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        guard LaunchArg.has("-quiet") else { return }
+        for d in [0.0, 0.2, 0.6, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { for w in NSApp.windows where w.sheetParent == nil { w.setFrame(NSRect(x: -9000, y: 200, width: 1180, height: 780), display: true) } } }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+}
+#endif
+
+struct RootView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
+    @State private var over = false
+    @State private var choosingSize = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
+    var body: some View {
+        @Bindable var app = app
+        ZStack {
+            Look.page.ignoresSafeArea()
+            if !choosingSize, let id = app.comparing, let v = app.item(id) {
+                CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id)
+            } else {
+                main
+                if !app.asked.isEmpty, app.sheet == nil { Color.black.opacity(0.35).ignoresSafeArea(); AfterRun(run: app.asked).id(app.asked.first?.run) }
+            }
+            if over { RoundedRectangle(cornerRadius: 16).strokeBorder(Look.act, lineWidth: 5).padding(4).allowsHitTesting(false) }
+        }
+        .dropDestination(for: URL.self) { u, _ in Task { await app.add(files: u) }; return true } isTargeted: { over = $0 }
+        // On iPhone the size page shows its own sheets while it is open.
+        .sheet(item: Binding(get: { choosingSize ? nil : app.sheet }, set: { if !choosingSize { app.sheet = $0 } })) { s in
+            switch s {
+            case .name(let id): if let v = app.item(id) { NameSheet(v: v) }
+            case .join: JoinSheet()
+            case .limit: LimitSheet()
+            case .settings: SettingsSheet()
+            case .player(let j): PlayerSheet(jobs: j)
+            }
+        }
+        .alert("AMS Video Compress", isPresented: Binding(get: { app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
+        .task { app.loadPhotos(); app.go(); await demo() }
+        .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos() } }
+    }
+
+    @ViewBuilder private var main: some View {
+        #if os(macOS)
+        three
+        #else
+        if width == .regular { three } else { phone }
+        #endif
+    }
+    private var bar: some View {
+        HStack(spacing: 6) {
+            Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act, wide: true)).accessibilityIdentifier("add-files")
+            Button { app.sheet = .settings } label: { SymbolLabel("Settings", "gearshape.fill") }.buttonStyle(Pill(colour: Look.indigo, wide: true)).accessibilityIdentifier("open-settings")
+        }
+    }
+    private var three: some View {
+        HStack(alignment: .top, spacing: 10) { VideosPane(); SizesPane(); VStack(spacing: 6) { bar; QueuePane() } }.padding(10)
+    }
+    #if os(iOS)
+    private var phone: some View {
+        @Bindable var app = app
+        return TabView(selection: $app.tab) {
+            Tab("Videos", systemImage: "film.stack", value: 0) {
+                VStack(spacing: 6) {
+                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Files", "folder.fill") }.buttonStyle(Pill(colour: Look.brown)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.act, in: Circle()) }.accessibilityLabel("Settings").accessibilityIdentifier("open-settings") }
+                    VideosPane()
+                    if !app.picked.isEmpty { Button { choosingSize = true } label: { SymbolLabel("Next · \(app.picked.count) \(app.picked.count == 1 ? "video" : "videos")", "arrow.right") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("next") }
+                }.padding(.horizontal, 8).padding(.bottom, 6).background(Look.page)
+                .fullScreenCover(isPresented: $choosingSize) { sizePage }
+            }
+            Tab("Queue", systemImage: "list.bullet", value: 1) { VStack(spacing: 6) { Text("Queue").font(.title2.bold()); QueuePane() }.padding(.horizontal, 8).background(Look.page) }.badge(app.open)
+        }
+    }
+    private var sizePage: some View {
+        @Bindable var app = app
+        return ZStack {
+            Look.page.ignoresSafeArea()
+            VStack(spacing: 6) { HStack { Button { choosingSize = false } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false)); Spacer(); Text("Size").font(.title2.bold()); Spacer(); Color.clear.frame(width: 84, height: 1) }; SizesPane() }.padding(8)
+            if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id) }
+        }
+        .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
+        .onChange(of: app.selected) { _, s in if s.isEmpty { choosingSize = false } }
+    }
+    #endif
+
+    /// `-demo:<folder>` works on the videos in that folder only: no Photos, no iCloud, no saved queue (tests and pictures).
+    private func demo() async {
+        guard let d = LaunchArg.value("-demo") else { return }
+        await app.add(files: [URL(fileURLWithPath: d)])
+        app.selected = Array(app.shown.prefix(3).map(\.id)); app.focus = app.selected.first
+        if let s = LaunchArg.value("-sizes") { app.sizes = Set(s.split(separator: ",").compactMap { SizeChoice(rawValue: String($0)) }) }
+        switch LaunchArg.value("-open") {
+        case "compare": app.comparing = app.focus
+        case "name": if let f = app.focus { app.sheet = .name(f) }
+        case "join": app.sheet = .join
+        case "limit": app.sheet = .limit
+        case "settings": app.sheet = .settings
+        case "size": choosingSize = true
+        case "queue", "after": app.addToQueue()
+        default: break
+        }
+    }
+}
