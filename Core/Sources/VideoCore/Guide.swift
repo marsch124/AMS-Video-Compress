@@ -27,6 +27,20 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.4", date: "28 Dec 2026", new: [
+            "Four new sizes, from your picks. Keep everything: the picture stays as big as it is, with no visible loss, about 211 MB a minute for 4K. Action and drone: up to 4K with more data for fast movement, water and leaves, about 151 MB a minute.",
+            "Light Full HD: Full HD at about 23 MB a minute, between iPhone (38) and Memory (15). Send: a small picture of 540 lines for Messages, WhatsApp and mail, about 9 MB a minute.",
+            "30 pictures a second: a switch above the sizes. It shows when a ticked video has 50, 60 or more pictures a second (or is a Photos video the app has not read yet), and keeps every second picture of it. The video gets about a quarter lighter and moves a little less smoothly; its length stays. With Under, the limit sets the weight, so there the switch changes little. A video of 120 keeps every fourth picture. The switch is off again each time the app starts.",
+            "Recommended: one size card carries this word. It is the size that keeps the picture as big as it is. When that would win less than a third, it is the next lighter one that does: Light Full HD, then Memory. Send and Under are never recommended.",
+            "A video made with the switch says “half the pictures” after its format, in the queue and on the finished card. Joined videos keep all their pictures.",
+            "The app now reads how many pictures a second a Photos video has, together with its format. Before, every Photos video counted as 30.",
+        ], changed: [
+            "The sizes now stand in order of weight, the heaviest at the top: Keep everything, Action and drone, Best, iPad, iPhone, Light Full HD, Memory, Send, Under. Compare shows all nine.",
+            "Light Full HD on a video whose picture is HD or smaller gives the same video as Memory, and the card says so: it never comes out lighter than Memory.",
+            "New file names end in the short word of the size: Keep, Action, Light, Send.",
+        ], fixed: [
+            "Three sizes that give the same video are now all left out but one when added together; before, only neighbours in the list were compared.",
+        ]),
         Entry(version: "0.3", date: "28 Dec 2026", new: [
             "Name after the run: when the new videos are made, each one has a Name button on the card that asks “Show the new videos?”. Name and tags can be given or changed there. A file is renamed where it lies.",
             "A video that is in Photos already cannot be renamed by Photos. With a new name the app saves it once more under that name and removes the first copy; Photos asks you to allow that, once for all sizes. Date, place, favourite, hidden and albums come along; a title or keyword you gave the first copy in Photos yourself does not. The name page says so.",

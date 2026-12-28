@@ -65,7 +65,7 @@ struct RootView: View {
         ZStack {
             Look.page.ignoresSafeArea()
             if !choosingSize, let id = app.comparing, let v = app.item(id) {
-                CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id)
+                CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB, thirty: app.thirty)).id(id)
             } else {
                 main
                 if !app.asked.isEmpty, app.sheet == nil { Color.black.opacity(0.35).ignoresSafeArea(); AfterRun(run: app.asked).id(app.asked.first?.run) }
@@ -147,7 +147,7 @@ struct RootView: View {
         return ZStack {
             Look.page.ignoresSafeArea()
             VStack(spacing: 6) { HStack { Button { choosingSize = false } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false)); Spacer(); Text("Size").font(.title2.bold()); Spacer(); Color.clear.frame(width: 84, height: 1) }; SizesPane() }.padding(8)
-            if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id) }
+            if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB, thirty: app.thirty)).id(id) }
         }
         .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v, app: app) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
         .alert("AMS Video Compress", isPresented: Binding(get: { choosingSize && !app.selected.isEmpty && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
@@ -160,6 +160,7 @@ struct RootView: View {
         guard let d = LaunchArg.value("-demo") else { return }
         await app.add(files: [URL(fileURLWithPath: d)])
         app.selected = Array(app.shown.prefix(3).map(\.id)); app.focus = app.selected.first
+        if LaunchArg.has("-thirty") { app.thirty = true }
         if let s = LaunchArg.value("-sizes") { app.sizes = Set(s.split(separator: ",").compactMap { SizeChoice(rawValue: String($0)) }) }
         switch LaunchArg.value("-open") {
         case "compare": app.comparing = app.focus

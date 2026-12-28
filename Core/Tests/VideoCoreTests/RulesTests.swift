@@ -113,6 +113,49 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(plan(mid, .best), plan(mid, .ipad)); XCTAssertNotEqual(plan(mid, .ipad), plan(mid, .iphone))
         XCTAssertNotEqual(plan(lake, .best), plan(lake, .ipad))
     }
+    /// 0.4: the four new sizes stand in order of weight for every picture size, and Light never comes out lighter than Memory.
+    func testNewSizesStandInOrder() {
+        for (w, h) in [(3840.0, 2160.0), (2560, 1440), (1920, 1080), (1920, 816), (1440, 800), (1280, 720), (854, 480)] {
+            let v = VideoFacts(width: w, height: h, fps: 30, seconds: 600, bytes: 50_000_000_000)
+            let b = [SizeChoice.keep, .action, .best, .ipad, .iphone, .light, .memory, .send].map { plan(v, $0)?.bytes ?? 0 }
+            XCTAssertEqual(b, b.sorted(by: >), "\(Int(h))"); XCTAssertGreaterThan(b[0], b[1]); XCTAssertGreaterThan(b[1], b[2]); XCTAssertGreaterThanOrEqual(b[5], b[6]); XCTAssertGreaterThan(b[6], b[7])
+        }
+        let k = VideoFacts(width: 3840, height: 2160, fps: 30, seconds: 60, bytes: 5_000_000_000)
+        func mb(_ c: SizeChoice) -> Int { Int((plan(k, c)?.bytes ?? 0) / 1_000_000) }
+        XCTAssertEqual([mb(.keep), mb(.action), mb(.light), mb(.send)], [211, 151, 23, 8])
+        let hd = VideoFacts(width: 1280, height: 720, fps: 30, seconds: 600, bytes: 5_000_000_000)
+        XCTAssertEqual(plan(hd, .light), plan(hd, .memory))
+        let big = VideoFacts(width: 7680, height: 4320, fps: 30, seconds: 60, bytes: 50_000_000_000)
+        XCTAssertEqual(plan(big, .keep)?.height, 4320); XCTAssertEqual(plan(big, .action)?.height, 2160); XCTAssertEqual(plan(k, .send)?.height, 540)
+    }
+    /// 0.4: "30 pictures a second" keeps every second picture of a fast video and makes it lighter; a normal video is untouched.
+    func testThirtyPicturesASecond() {
+        let fast = VideoFacts(width: 1920, height: 1080, fps: 60, seconds: 600, bytes: 5_000_000_000)
+        let all = try! Rules.plan(fast, .iphone).get(), half = try! Rules.plan(fast, .iphone, thirty: true).get()
+        XCTAssertNil(all.every); XCTAssertEqual(half.every, 2); XCTAssertLessThan(Double(half.bytes), Double(all.bytes) * 0.8)
+        let calm = VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 600, bytes: 5_000_000_000)
+        XCTAssertEqual(Rules.plan(calm, .iphone, thirty: true), Rules.plan(calm, .iphone))
+        XCTAssertEqual([24, 30, 40, 48, 50, 59.94, 60, 120, 240].map { Rules.every(fps: $0) }, [1, 1, 1, 2, 2, 2, 2, 4, 8])
+        XCTAssertEqual(Words.newFormat(half), "Full HD · HEVC · MOV · half the pictures")
+    }
+    /// 0.4: Recommended keeps the picture as big as it is; when that wins less than a third, the next lighter one.
+    func testRecommended() {
+        let k = VideoFacts(width: 3840, height: 2160, fps: 30, seconds: 600, bytes: 3_400_000_000)      // 45 Mbit: Best wins two thirds
+        XCTAssertEqual(Rules.recommended([k]), .best)
+        let hd = VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 600, bytes: 1_300_000_000)
+        XCTAssertEqual(Rules.recommended([hd]), .iphone)
+        let lean = VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 600, bytes: 450_000_000)    // 6 Mbit: iPhone wins a sixth
+        XCTAssertEqual(Rules.recommended([lean]), .light)
+        let small = VideoFacts(width: 1280, height: 720, fps: 30, seconds: 600, bytes: 300_000_000)    // 4 Mbit HD: Light is Memory here
+        XCTAssertEqual(Rules.recommended([small]), .memory)
+        let slim = VideoFacts(width: 1280, height: 720, fps: 30, seconds: 600, bytes: 240_000_000)     // 3.2 Mbit HD: nothing wins a third
+        XCTAssertEqual(Rules.recommended([slim]), .iphone)
+        let tiny = VideoFacts(width: 640, height: 360, fps: 30, seconds: 600, bytes: 20_000_000)
+        XCTAssertNil(Rules.recommended([tiny])); XCTAssertNil(Rules.recommended([]))
+        // A video a size cannot make smaller counts with its old weight: one big 4K video among lean ones does not carry the mark alone.
+        let big = VideoFacts(width: 3840, height: 2160, fps: 30, seconds: 60, bytes: 340_000_000)
+        XCTAssertEqual(Rules.recommended([big] + Array(repeating: lean, count: 6)), .light)
+    }
     func testCaptionKeywordsAndFreeName() {
         XCTAssertEqual(Words.caption(old: nil), Words.madeBy); XCTAssertEqual(Words.caption(old: "Lake"), "Lake · " + Words.madeBy); XCTAssertEqual(Words.caption(old: Words.caption(old: "Lake")), "Lake · " + Words.madeBy)
         XCTAssertEqual(Words.keywords(old: "Travel, boat"), "Travel, boat, " + Words.madeBy); XCTAssertEqual(Words.keywords(old: Words.keywords(old: " ")), Words.madeBy)

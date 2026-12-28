@@ -42,6 +42,13 @@ final class AppModel {
     var focus: String?
     var edits: [String: Edit] = [:]
     var sizes: Set<SizeChoice> = [.iphone]
+    /// "30 pictures a second": fast videos (50, 60 and more) keep every second picture. Off at every start.
+    var thirty = false
+    /// The size marked "Recommended" for the ticked videos.
+    var recommended: SizeChoice? { Rules.recommended(picked, old: { self.facts($0).bytes }) { self.plan($0, $1) } }
+    /// The switch is shown while it can do something: a ticked video is fast (45 pictures a second or more), or is a Photos video
+    /// whose rate is not known yet (it lies in iCloud), or the switch is on (so it is never on unseen).
+    var hasFast: Bool { thirty || picked.contains { v in Rules.every(fps: facts(v).fps) > 1 || (rates[v.id] == nil && { if case .photos = v.place { true } else { false } }()) } }
     var limitMB = UserDefaults.standard.object(forKey: "limitMB") as? Int ?? 500 { didSet { UserDefaults.standard.set(limitMB, forKey: "limitMB") } }
     var jobs: [Job] = [] { didSet { saveJobs() } }
     var progress = 0.0
@@ -331,12 +338,16 @@ final class AppModel {
     /// Formats of Photos videos, learned when their rows are seen.
     private var codecs: [String: String] = [:]
     private var askedCodec = Set<String>()
+    /// Pictures a second of Photos videos (Photos itself does not say): learned with the format, and when a video is made.
+    private var rates: [String: Double] = [:]
     func learnFormat(_ v: VideoItem) async {
         guard case .photos(let id) = v.place, codecs[v.id] == nil else { return }
         // Rows that only fly past ask nothing, and only a few ask at a time.
         repeat { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } } while askedCodec.count >= 4
         guard askedCodec.insert(v.id).inserted else { return }
-        if let c = await Library.codec(photo: id) { codecs[v.id] = c }
+        let f = await Library.format(photo: id)
+        if let c = f.codec { codecs[v.id] = c }
+        if let r = f.fps { rates[v.id] = r }
         askedCodec.remove(v.id)
     }
     func format(_ v: VideoItem) -> String { Words.format(v.facts, codec: codecs[v.id]) }
@@ -347,11 +358,14 @@ final class AppModel {
 
     // MARK: Sizes
 
+    /// The whole video with what the app has learned about it (the rate of a Photos video).
+    func known(_ v: VideoItem) -> VideoFacts { var f = v.facts; if let r = rates[v.id] { f.fps = r }; return f }
     func facts(_ v: VideoItem) -> VideoFacts {
-        guard let e = edits[v.id] else { return v.facts }
-        return v.facts.cut(to: (e.to ?? v.facts.seconds) - e.from)
+        let f = known(v)
+        guard let e = edits[v.id] else { return f }
+        return f.cut(to: (e.to ?? f.seconds) - e.from)
     }
-    func plan(_ v: VideoItem, _ c: SizeChoice) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !(clip(v).from > 0 || clip(v).to != nil)) }
+    func plan(_ v: VideoItem, _ c: SizeChoice, thirty t: Bool? = nil) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !(clip(v).from > 0 || clip(v).to != nil), thirty: t ?? thirty) }
     func total(_ c: SizeChoice) -> Int64 { picked.reduce(0) { $0 + ((try? plan($1, c).get().bytes) ?? 0) } }
     var oldTotal: Int64 { picked.reduce(0) { $0 + $1.facts.bytes } }
     /// Two ticked sizes that give the same video count once: only one of them is made.
@@ -364,7 +378,7 @@ final class AppModel {
     }
     /// Best, iPad and iPhone only limit how big the picture may be. For the ticked videos this size gives exactly the same new video as that smaller one.
     func sameAs(_ c: SizeChoice) -> SizeChoice? {
-        let lower: [SizeChoice] = c == .best ? [.iphone, .ipad] : c == .ipad ? [.iphone] : []
+        let lower: [SizeChoice] = c == .best ? [.iphone, .ipad] : c == .ipad ? [.iphone] : c == .light ? [.memory] : []
         guard !lower.isEmpty, !picked.isEmpty else { return nil }
         let mine = picked.map { try? plan($0, c).get() }
         guard mine.contains(where: { $0 != nil }) else { return nil }
@@ -384,12 +398,12 @@ final class AppModel {
 
     func addToQueue() {
         let run = UUID(); var new: [Job] = [], left = 0, same = 0
-        for v in picked { var before: Plan?; for c in SizeChoice.allCases where sizes.contains(c) {
+        for v in picked { var before: [Plan] = []; for c in SizeChoice.allCases where sizes.contains(c) {
             guard case .success(let p) = plan(v, c) else { left += 1; continue }
             // Two sizes that come out the same: once is enough.
-            if p == before { same += 1; continue }; before = p
+            if before.contains(p) { same += 1; continue }; before.append(p)
             new.append(Job(run: run, clips: [clip(v)], name: name(title(v), c), tags: edits[v.id]?.tags ?? [], choice: c, limitMB: limitMB, oldBytes: facts(v).bytes, planBytes: p.bytes))
-            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p)
+            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p); new[new.count - 1].thirty = thirty
         } }
         guard !new.isEmpty else { return }
         put(new)
@@ -528,8 +542,8 @@ final class AppModel {
         let run = UUID(); let old = order.reduce(Int64(0)) { $0 + facts($1).bytes }
         var tags: [String] = []; for v in order { for t in edits[v.id]?.tags ?? [] where !tags.contains(t) { tags.append(t) } }
         let new = SizeChoice.allCases.filter(sizes.contains).map { c in
-            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
-        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); return j }
+            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c, thirty: false).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
+        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); return j }   // joined videos keep all pictures: their rates may differ
         put(new)
     }
     private func put(_ new: [Job]) {
@@ -618,13 +632,26 @@ final class AppModel {
                 else if await Compressor.hasMoreSounds(p) { only = "The second sound track is only in the old one" }
             }
             set(j.id) { $0.onlyOld = only }
-            if j.clips.count == 1, let v = item(j.clips[0].id), let c = await Compressor.codec(pieces[0].asset) { codecs[v.id] = c; let f = format(v); set(j.id) { $0.before = f } }
-            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined) { p in
+            if j.clips.count == 1, let v = item(j.clips[0].id), let c = await Compressor.codec(pieces[0].asset) {
+                codecs[v.id] = c
+                // The rate with the format, also when the making fails or is stopped: the row never asks again.
+                if let r = try? await Compressor.facts(pieces[0].asset, bytes: 0).fps, r > 0 { rates[v.id] = r }
+                let f = format(v); set(j.id) { $0.before = f }
+            }
+            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined, thirty: j.thirty ?? false) { p in
                 Task { @MainActor in if self.runningID == j.id { self.progress = p; self.told() } }
             }
             withExtendedLifetime(held) {}
             // Read from the new video itself, not from the plan.
-            if let f = try? await Compressor.facts(AVURLAsset(url: tmp), bytes: bytes) { set(j.id) { $0.after = Words.format(f) } }
+            if let f = try? await Compressor.facts(AVURLAsset(url: tmp), bytes: bytes) {
+                // "half the pictures": said from what the two videos really have.
+                var fewer = ""
+                if j.clips.count == 1, let was = try? await Compressor.facts(pieces[0].asset, bytes: 0).fps, was > 0 {
+                    rates[j.clips[0].id] = was
+                    if j.thirty == true, f.fps > 0 { fewer = Words.fewer(Int((was / f.fps).rounded())) }
+                }
+                set(j.id) { $0.after = [Words.format(f), fewer].filter { !$0.isEmpty }.joined(separator: " · ") }
+            }
             // Stopped in the last moment, after the video itself was finished.
             guard jobs.first(where: { $0.id == j.id })?.state == .running else { throw EngineError.stopped }
             // The name may have been changed since it was started.

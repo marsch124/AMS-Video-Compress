@@ -259,12 +259,14 @@ enum Library {
     }
     static func weight(_ r: PHAssetResource?) -> Int { (r?.value(forKey: "fileSize") as? NSNumber)?.intValue ?? 0 }
     static func weight(_ a: PHAsset) -> Int { weight(resource(a)) }
-    /// How a Photos video is packed, read only when it lies on this device: never fetched for this.
-    static func codec(photo id: String) async -> String? {
-        guard let a = photo(id) else { return nil }
+    /// How a Photos video is packed and how many pictures a second it has, read only when it lies on this device: never fetched for this.
+    static func format(photo id: String) async -> (codec: String?, fps: Double?) {
+        guard let a = photo(id) else { return (nil, nil) }
         let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current; o.deliveryMode = .highQualityFormat   // the real one, never a small stand-in
         let v: OpenVideo? = await withCheckedContinuation { c in PHImageManager.default().requestAVAsset(forVideo: a, options: o) { x, _, _ in c.resume(returning: x.map { OpenVideo(asset: $0, url: nil) }) } }
-        guard let v else { return nil }; return await Compressor.codec(v.asset)
+        guard let v else { return (nil, nil) }
+        let rate = try? await v.asset.loadTracks(withMediaType: .video).first?.load(.nominalFrameRate)
+        return (await Compressor.codec(v.asset), rate.flatMap { $0 > 0 ? Double($0) : nil })
     }
     static func photo(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
 

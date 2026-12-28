@@ -9,7 +9,7 @@ final class EngineTests: XCTestCase {
     override func setUp() { dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
-    func draw(_ name: String, w: Int = 1280, h: Int = 720, seconds: Int = 4) async throws -> URL {
+    func draw(_ name: String, w: Int = 1280, h: Int = 720, seconds: Int = 4, fps: Int = 30) async throws -> URL {
         let url = dir.appendingPathComponent(name)
         let wr = try AVAssetWriter(outputURL: url, fileType: .mov)
         func item(_ id: AVMetadataIdentifier, _ v: String) -> AVMetadataItem { let m = AVMutableMetadataItem(); m.identifier = id; m.value = v as NSString; m.dataType = kCMMetadataBaseDataType_UTF8 as String; return m }
@@ -18,11 +18,11 @@ final class EngineTests: XCTestCase {
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 30_000_000]])
         let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h])
         wr.add(i); XCTAssertTrue(wr.startWriting()); wr.startSession(atSourceTime: .zero)
-        for n in 0..<(seconds * 30) {
+        for n in 0..<(seconds * fps) {
             while !i.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
             var b: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, a.pixelBufferPool!, &b)
             CVPixelBufferLockBaseAddress(b!, []); arc4random_buf(CVPixelBufferGetBaseAddress(b!)!, CVPixelBufferGetBytesPerRow(b!) * h); CVPixelBufferUnlockBaseAddress(b!, [])
-            a.append(b!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 30))
+            a.append(b!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: CMTimeScale(fps)))
         }
         i.markAsFinished(); await wr.finishWriting(); XCTAssertEqual(wr.status, .completed)
         return url
@@ -44,6 +44,14 @@ final class EngineTests: XCTestCase {
         let c2 = await text(again, .quickTimeMetadataDescription), k2 = await text(again, .quickTimeMetadataKeywords)
         XCTAssertEqual(c2, [Words.madeBy]); XCTAssertEqual(k2, [Words.madeBy]); XCTAssertEqual(again.count, meta.count)
         if let keep = ProcessInfo.processInfo.environment["KEEP_NEW"] { try? FileManager.default.copyItem(at: out, to: URL(fileURLWithPath: keep)) }
+    }
+    /// 0.4: with "30 pictures a second" a video of 60 comes out with half its pictures and the same length.
+    func testThirtyKeepsEverySecondPicture() async throws {
+        let old = try await draw("fast.mov", seconds: 2, fps: 60), out = dir.appendingPathComponent("slow.mov")
+        _ = try await Compressor.make([try await Piece(asset: AVURLAsset(url: old))], choice: .memory, limitMB: 500, oldBytes: bytes(old), out: out, thirty: true) { _ in }
+        let a = AVURLAsset(url: out), t = try await a.loadTracks(withMediaType: .video)[0]
+        let (fps, length) = (try await t.load(.nominalFrameRate), try await a.load(.duration).seconds)
+        XCTAssertEqual(Double(fps), 30, accuracy: 1.5); XCTAssertEqual(length, 2, accuracy: 0.15)
     }
     func testCutAndJoin() async throws {
         let a = try await draw("a.mov"), b = try await draw("b.mov", w: 720, h: 1280), out = dir.appendingPathComponent("j.mov")

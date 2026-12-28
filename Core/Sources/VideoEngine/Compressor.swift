@@ -50,7 +50,7 @@ public enum Compressor {
 
     /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.
     public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Double, oldBytes: Int64, out: URL, handle: Handle = Handle(),
-                            mustBeSmaller: Bool = true, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
+                            mustBeSmaller: Bool = true, thirty: Bool = false, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
         guard let first = pieces.first else { throw EngineError.noPicture }
         // Its own folder on the same disk: the system leaves helper files beside a video that was stopped.
         let room = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: out, create: true)
@@ -63,7 +63,7 @@ public enum Compressor {
         if let j = joined?.1 { f.width = j.renderSize.width; f.height = j.renderSize.height; f.fps = 1 / max(j.frameDuration.seconds, 1.0 / 240) }
         if let range { f = VideoFacts(width: f.width, height: f.height, fps: f.fps, seconds: range.duration.seconds, bytes: oldBytes, hasSound: f.hasSound) }
         var plan: Plan
-        switch Rules.plan(f, choice, limitMB: limitMB, mustBeSmaller: mustBeSmaller) {
+        switch Rules.plan(f, choice, limitMB: limitMB, mustBeSmaller: mustBeSmaller, thirty: thirty) {
         case .success(let p): plan = p
         case .failure(let e): throw EngineError.refused(e.why)
         }
@@ -180,6 +180,7 @@ public enum Compressor {
         writer.startSession(atSourceTime: start)
 
         let work = Work(reader: reader, writer: writer, lines: lines)
+        let every = plan.every ?? 1
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             for n in work.lines.indices {
@@ -189,9 +190,12 @@ public enum Compressor {
                     let (o, i) = work.lines[n]
                     guard !last.over else { return }
                     while i.isReadyForMoreMediaData {
-                        guard handle.mayGoOn(), work.writer.status == .writing, let b = o.copyNextSampleBuffer(), i.append(b) else {
+                        guard handle.mayGoOn(), work.writer.status == .writing, let b = o.copyNextSampleBuffer() else {
                             last.over = true; i.markAsFinished(); group.leave(); return
                         }
+                        // "30 pictures a second": of a fast video only every second (third, fourth) picture goes on.
+                        if n == 0, every > 1 { last.seen += 1; if (last.seen - 1) % every != 0 { continue } }
+                        guard i.append(b) else { last.over = true; i.markAsFinished(); group.leave(); return }
                         if n == 0 {
                             let p = (CMSampleBufferGetPresentationTimeStamp(b) - start).seconds / max(seconds, 0.01)
                             if p - last.told > 0.004 { last.told = p; progress(min(max(p, 0), 0.99)) }
@@ -228,7 +232,7 @@ public enum Compressor {
         let reader: AVAssetReader, writer: AVAssetWriter, lines: [(AVAssetReaderOutput, AVAssetWriterInput)]
         init(reader: AVAssetReader, writer: AVAssetWriter, lines: [(AVAssetReaderOutput, AVAssetWriterInput)]) { self.reader = reader; self.writer = writer; self.lines = lines }
     }
-    private final class Last: @unchecked Sendable { var over = false; var told = -1.0 }
+    private final class Last: @unchecked Sendable { var over = false; var told = -1.0; var seen = 0 }
 
     /// Leaving the app can take the video chip away: that is a break, not a fault of the video.
     static func plain(_ e: Error?) -> EngineError {

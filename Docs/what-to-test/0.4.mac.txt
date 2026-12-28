@@ -1,0 +1,4 @@
+Your picks: new sizes.
+1. Tick a video: there are four new size cards (Keep everything, Action and drone, Light Full HD, Send), the heaviest at the top. One card says Recommended.
+2. Tick a video with 60 pictures a second: the card "30 pictures a second" appears above the sizes. Tick it and watch the weights drop. Make one and look at the movement.
+3. Compare: all nine sizes are there.

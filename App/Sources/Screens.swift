@@ -155,7 +155,12 @@ struct SizesPane: View {
                 }
             }
             if let v = app.focus.flatMap(app.item), !app.picked.isEmpty { Text("Now: \(app.format(v))").font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("format-now") }
-            ScrollView { VStack(spacing: 5) { ForEach(SizeChoice.allCases) { SizeCard(c: $0) } } }.scrollBounceBehavior(.basedOnSize)
+            ScrollView { VStack(spacing: 5) {
+                // Only where it does something, and above the sizes so it is seen: a ticked video has 50, 60 or more pictures a second.
+                if app.hasFast { ThirtyCard() }
+                let mark = app.recommended   // worked out once for all nine cards
+                ForEach(SizeChoice.allCases) { SizeCard(c: $0, recommended: $0 == mark) }
+            } }.scrollBounceBehavior(.basedOnSize)
             if !app.picked.isEmpty {
                 (Text(Words.size(app.oldTotal)) + Text(" becomes ").foregroundStyle(.secondary) + Text(app.newTotal > 0 ? "about \(Words.size(app.newTotal))" : "…").bold()).font(.body).accessibilityIdentifier("sum")
             }
@@ -173,18 +178,57 @@ struct SizesPane: View {
     private func tool(_ w: String, _ s: String, _ c: Color, _ go: @escaping () -> Void) -> some View { Button(action: go) { SymbolLabel(w, s) }.buttonStyle(Pill(colour: c)).accessibilityIdentifier("tool-\(w.lowercased())") }
 }
 
+/// "30 pictures a second": one switch for all ticked videos, in the look of the size cards.
+struct ThirtyCard: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        Button { app.thirty.toggle() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "30.square.fill").font(.system(size: 28, weight: .semibold)).frame(width: 40)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("30 pictures a second").font(.title3.bold())
+                    Text("Half the pictures of a fast video: lighter, a little less smooth").font(.caption.weight(.medium))
+                }.lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 2)
+                Tick(on: app.thirty, onColour: true, colour: Look.indigo)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusEffectDisabled().foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Look.indigo, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityIdentifier("thirty").accessibilityAddTraits(app.thirty ? .isSelected : [])
+    }
+}
+
 struct SizeCard: View {
     @Environment(AppModel.self) private var app
     let c: SizeChoice
+    var recommended = false
     var body: some View {
         let on = app.sizes.contains(c)
         HStack(spacing: 8) {
             Button { app.toggle(c) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: c.symbol).font(.system(size: 28, weight: .semibold)).frame(width: 40)
-                    VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB) MB" : c.word).font(.title3.bold()); Text(app.sameAs(c).map { "Same video as \($0.word)" } ?? app.newFormat(c) ?? c.line).font(.caption.weight(.medium)).accessibilityIdentifier("size-line-\(c.rawValue)") }.lineLimit(1).minimumScaleFactor(0.8)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(c == .under ? "Under \(app.limitMB) MB" : c.title).font(.title3.bold())
+                        // The mark stands in the second line, before the format: the name and the weight are never cut for it.
+                        HStack(spacing: 5) {
+                            if recommended { Text("Recommended").font(.caption2.bold()).foregroundStyle(c.colour).padding(.horizontal, 5).background(.white, in: Capsule()).fixedSize().accessibilityIdentifier("recommended") }
+                            let line = app.sameAs(c).map { "Same video as \($0.word)" } ?? app.newFormat(c) ?? c.line
+                            if recommended {
+                                // Beside the mark the line is never cut in the middle of a word: it drops its last parts until it fits.
+                                let parts = line.components(separatedBy: " · ")
+                                ViewThatFits(in: .horizontal) {
+                                    ForEach((2...max(2, parts.count)).reversed(), id: \.self) { n in Text(parts.prefix(n).joined(separator: " · ")).fixedSize() }
+                                    Text(parts[0])   // the last one may shrink
+                                }.font(.caption.weight(.medium)).accessibilityIdentifier("size-line-\(c.rawValue)")
+                            } else {
+                                Text(line).font(.caption.weight(.medium)).accessibilityIdentifier("size-line-\(c.rawValue)")
+                            }
+                        }
+                    }.lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     Spacer(minLength: 2)
-                    if !app.picked.isEmpty, c != .under { Text(words).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7) }
+                    if !app.picked.isEmpty, c != .under { Text(words).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).layoutPriority(2) }   // the weight first, the words take the rest
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).focusEffectDisabled().accessibilityIdentifier("size-\(c.rawValue)").accessibilityAddTraits(on ? .isSelected : [])
             if c == .under { Button { app.sheet = .limit } label: { SymbolLabel("Change", "pencil").font(.subheadline.bold()).foregroundStyle(c.colour).padding(.horizontal, 7).padding(.vertical, 4).background(.white, in: RoundedRectangle(cornerRadius: 7)) }.buttonStyle(.plain).accessibilityIdentifier("limit-change") }

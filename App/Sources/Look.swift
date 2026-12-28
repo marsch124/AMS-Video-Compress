@@ -6,7 +6,7 @@ import UIKit
 import AppKit
 #endif
 
-// The look: full-colour tiles, large Apple symbols, tight. The four sizes and "Under" own a colour each.
+// The look: full-colour tiles, large Apple symbols, tight. Each size owns a colour.
 // Red is for faults only. No teal, no pink.
 extension Color {
     init(hex: String) {
@@ -25,6 +25,8 @@ extension Color {
 enum Look {
     static let act = Color(hex: "0878B8"), indigo = Color(hex: "4F46D6"), brown = Color(hex: "8D5426"), plum = Color(hex: "8A2F9B")
     static let violet = Color(hex: "6D35D9"), blue = Color(hex: "1769E0"), green = Color(hex: "1F8F36"), gold = Color(hex: "A06A00")
+    /// The four sizes of 0.4. Orange is a warm amber, well away from the alarm red.
+    static let navy = Color(hex: "27407F"), orange = Color(hex: "CC5F00"), olive = Color(hex: "6A7A10"), slate = Color(hex: "56627A")
     static let alarm = Color.pair("C62828", "FF6B5E")
     static let page = Color.pair("F3F1FB", "121118"), card = Color.pair("FFFFFF", "22212C")
     static let corner: CGFloat = 12
@@ -33,11 +35,15 @@ enum Look {
 }
 
 extension SizeChoice {
-    var word: String { switch self { case .best: "Best"; case .ipad: "iPad"; case .iphone: "iPhone"; case .memory: "Memory"; case .under: "Under" } }
-    var line: String { switch self { case .best: "Up to 4K"; case .ipad: "Sharp on iPad"; case .iphone: "Full HD"; case .memory: "Small, to keep"; case .under: "Each video" } }
-    var symbol: String { switch self { case .best: "4k.tv.fill"; case .ipad: "ipad"; case .iphone: "iphone"; case .memory: "heart.fill"; case .under: "ruler.fill" } }
-    var colour: Color { switch self { case .best: Look.violet; case .ipad: Look.blue; case .iphone: Look.green; case .memory: Look.gold; case .under: Look.plum } }
+    /// The short word: in file names, tags and chips.
+    var word: String { switch self { case .keep: "Keep"; case .action: "Action"; case .best: "Best"; case .ipad: "iPad"; case .iphone: "iPhone"; case .light: "Light"; case .memory: "Memory"; case .send: "Send"; case .under: "Under" } }
+    /// The name on its card.
+    var title: String { switch self { case .keep: "Keep everything"; case .action: "Action and drone"; case .light: "Light Full HD"; default: word } }
+    var line: String { switch self { case .keep: "No visible loss"; case .action: "Up to 4K, for fast movement"; case .best: "Up to 4K"; case .ipad: "Sharp on iPad"; case .iphone: "Full HD"; case .light: "Full HD, lighter"; case .memory: "Small, to keep"; case .send: "Smallest, to send"; case .under: "Each video" } }
+    var symbol: String { switch self { case .keep: "diamond.fill"; case .action: "hare.fill"; case .best: "4k.tv.fill"; case .ipad: "ipad"; case .iphone: "iphone"; case .light: "leaf.fill"; case .memory: "heart.fill"; case .send: "paperplane.fill"; case .under: "ruler.fill" } }
+    var colour: Color { switch self { case .keep: Look.navy; case .action: Look.orange; case .best: Look.violet; case .ipad: Look.blue; case .iphone: Look.green; case .light: Look.olive; case .memory: Look.gold; case .send: Look.slate; case .under: Look.plum } }
 }
+
 
 extension Job {
     /// The name without the size at its end.

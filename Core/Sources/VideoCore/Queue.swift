@@ -41,6 +41,8 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var tags: [String]
     public var choice: SizeChoice
     public var limitMB: Int
+    /// "30 pictures a second" was on when it was added. A queue from before 0.4 has none.
+    public var thirty: Bool?
     public var oldBytes: Int64
     public var planBytes: Int64
     public var state: JobState = .waiting

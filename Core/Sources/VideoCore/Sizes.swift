@@ -1,34 +1,45 @@
 import Foundation
 
-/// The five choices. `under` keeps each video below a number of megabytes the user sets.
+/// The nine choices, the heaviest first. `under` keeps each video below a number of megabytes the user sets.
+/// Keep everything, Action and drone, Light Full HD and Send came with 0.4 (his picks 28 Dec 2026).
 public enum SizeChoice: String, Codable, CaseIterable, Sendable, Identifiable, Hashable {
-    case best, ipad, iphone, memory, under
+    case keep, action, best, ipad, iphone, light, memory, send, under
     public var id: String { rawValue }
 
-    /// The longest allowed short side of the picture (a 4K video is 2160).
+    /// The longest allowed short side of the picture (a 4K video is 2160). Keep everything never makes the picture smaller.
     var maxShortSide: Double {
         switch self {
-        case .best: 2160
+        case .keep: 100_000
+        case .action, .best, .under: 2160
         case .ipad: 1440
-        case .iphone: 1080
+        case .iphone, .light: 1080
         case .memory: 720
-        case .under: 2160
+        case .send: 540
         }
     }
     /// The choice that really decides the data rate for a picture of this size: the smallest of Best, iPad and iPhone it fits in.
+    /// Light Full HD on a picture that is no bigger than Memory's is Memory: it must never come out lighter than Memory.
     func tier(side: Double) -> SizeChoice {
+        if self == .light { return side <= SizeChoice.memory.maxShortSide ? .memory : .light }
         guard [.best, .ipad, .iphone].contains(self) else { return self }
         return side <= SizeChoice.iphone.maxShortSide ? .iphone : side <= SizeChoice.ipad.maxShortSide ? .ipad : .best
     }
-    /// Bits per second for a full-size picture at 30 pictures a second (measured 28 Dec 2026: 116, 61, 38 and 15 MB a minute).
+    /// Bits per second for a full-size picture at 30 pictures a second (measured 28 Dec 2026: 116, 61, 38 and 15 MB a minute;
+    /// the four of 0.4 are set between and around them: 211, 151, 23 and 9 MB a minute).
     var fullRate: Double {
         switch self {
+        case .keep: 28_000_000
+        case .action: 20_000_000
         case .best, .under: 15_000_000
         case .ipad: 8_000_000
         case .iphone: 5_000_000
+        case .light: 3_000_000
         case .memory: 2_000_000
+        case .send: 1_000_000
         }
     }
+    /// The short side `fullRate` is meant for.
+    var fullSide: Double { self == .keep ? 2160 : maxShortSide }
 }
 
 /// What the rules need to know about a video.
@@ -69,6 +80,8 @@ public struct Plan: Codable, Sendable, Equatable {
     public var videoRate: Int
     public var soundRate: Int
     public var bytes: Int64
+    /// "30 pictures a second": only every second (third, fourth) picture is kept. nil = all of them.
+    public var every: Int? = nil
 }
 
 public enum Rules {
@@ -76,8 +89,15 @@ public enum Rules {
     /// The poorest picture that is still worth keeping: bits per second at 480 lines.
     static let floorRate = 350_000.0
 
-    public static func plan(_ v: VideoFacts, _ choice: SizeChoice, limitMB: Double = 500, mustBeSmaller: Bool = true) -> Result<Plan, PlanError> {
+    /// How many pictures of a fast video make one that is kept: 60 a second → every 2nd (30), 50 → every 2nd (25), 120 → every 4th.
+    /// From 45 a second on: a video of 40 would fall to 20, which is too few.
+    public static func every(fps: Double) -> Int { fps >= 45 && fps.isFinite ? max(2, Int((fps / 30).rounded())) : 1 }
+
+    public static func plan(_ v: VideoFacts, _ choice: SizeChoice, limitMB: Double = 500, mustBeSmaller: Bool = true, thirty: Bool = false) -> Result<Plan, PlanError> {
         guard v.width > 0, v.height > 0, v.seconds > 0, v.bytes > 0, v.width.isFinite, v.height.isFinite, v.seconds.isFinite else { return .failure(PlanError(.unreadable)) }
+        // With "30 pictures a second" a fast video is counted, and made, as a normal one.
+        let every = thirty ? Rules.every(fps: v.fps) : 1
+        var v = v; if every > 1 { v.fps /= Double(every) }
         let sound = v.hasSound ? soundRate : 0
         var side = min(min(v.width, v.height), choice.maxShortSide)
         var rate: Double
@@ -94,14 +114,38 @@ public enum Rules {
             // Best, iPad and iPhone differ only in how big the picture may be. Where they give the same picture
             // (a Full HD video in all three), they give exactly the same video, and the screen says so.
             let by = choice.tier(side: side)
-            rate = normalRate(v, side: side, full: by.fullRate, fullSide: by.maxShortSide)
+            rate = normalRate(v, side: side, full: by.fullRate, fullSide: by.fullSide)
+            // Light Full HD never comes out lighter than Memory (a picture of 800 lines would, by the curve alone).
+            if by == .light { rate = max(rate, normalRate(v, side: min(side, SizeChoice.memory.maxShortSide), full: SizeChoice.memory.fullRate, fullSide: SizeChoice.memory.fullSide)) }
         }
         let scale = side / min(v.width, v.height)
         // Cut or joined videos are made even when nothing is won, but never heavier than they were.
         if !mustBeSmaller { rate = min(rate, max(Double(v.bytes) * 8 / v.seconds - sound, 250_000)) }
         let bytes = Int64((rate + sound) * v.seconds / 8)
         guard !mustBeSmaller || Double(bytes) <= Double(v.bytes) * 0.9 else { return .failure(PlanError(.alreadySmall)) }
-        return .success(Plan(width: even(v.width * scale), height: even(v.height * scale), videoRate: Int(rate), soundRate: Int(sound), bytes: bytes))
+        return .success(Plan(width: even(v.width * scale), height: even(v.height * scale), videoRate: Int(rate), soundRate: Int(sound), bytes: bytes, every: every > 1 ? every : nil))
+    }
+
+    /// The size the app marks "Recommended" for these videos: the one that keeps every picture as big as it is.
+    /// When that wins less than a third of the whole selection, the next lighter one that does (Light Full HD, then Memory);
+    /// Send and Under are never recommended. When none wins a third, the one that keeps the picture. nil when nothing can be made smaller.
+    /// A video a size cannot make smaller counts with its old weight: it would stay as it is.
+    public static func recommended<V>(_ videos: [V], old: (V) -> Int64, plan: (V, SizeChoice) -> Result<Plan, PlanError>) -> SizeChoice? {
+        guard !videos.isEmpty else { return nil }
+        func same(_ a: SizeChoice, _ b: SizeChoice) -> Bool { videos.allSatisfy { plan($0, a) == plan($0, b) } }
+        // Best, iPad and iPhone keep the picture; where they give the same video, the smallest of them carries the mark.
+        let keeps: SizeChoice = [.iphone, .ipad].first { same($0, .best) } ?? .best
+        let order: [SizeChoice] = [keeps] + (same(.light, .memory) ? [] : [.light]) + [.memory]
+        let all = videos.reduce(Int64(0)) { $0 + old($1) }
+        let made: [(SizeChoice, Int64)] = order.compactMap { c in
+            var new: Int64 = 0, any = false
+            for v in videos { if case .success(let x) = plan(v, c) { new += x.bytes; any = true } else { new += old(v) } }
+            return any ? (c, new) : nil
+        }
+        return (made.first { Double($0.1) <= Double(all) * 0.67 } ?? made.first)?.0
+    }
+    public static func recommended(_ videos: [VideoFacts], thirty: Bool = false) -> SizeChoice? {
+        recommended(videos, old: { $0.bytes }) { plan($0, $1, thirty: thirty) }
     }
 
     /// A smaller picture needs less (a little more than its share of points); more than 30 pictures a second need more.
@@ -155,7 +199,9 @@ public enum Words {
     /// "4K · H.264 · MOV"; what is not known is left out.
     public static func format(_ f: VideoFacts, codec: String? = nil) -> String { [picture(f.width, f.height), codec ?? f.codec ?? "", f.wrap ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
     /// What every new video is.
-    public static func newFormat(_ p: Plan?) -> String { [p.map { picture(Double($0.width), Double($0.height)) } ?? "", "HEVC", "MOV"].filter { !$0.isEmpty }.joined(separator: " · ") }
+    public static func newFormat(_ p: Plan?) -> String { [p.map { picture(Double($0.width), Double($0.height)) } ?? "", "HEVC", "MOV", fewer(p?.every)].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// "half the pictures" for a fast video made with "30 pictures a second".
+    public static func fewer(_ every: Int?) -> String { guard let e = every, e > 1 else { return "" }; return e == 2 ? "half the pictures" : "1 of \(e) pictures" }
     /// The word for a four-letter code of the system.
     public static func codec(_ code: UInt32) -> String {
         let t = String(decoding: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }, as: UTF8.self)
