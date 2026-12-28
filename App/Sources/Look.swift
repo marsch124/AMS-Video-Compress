@@ -39,6 +39,11 @@ extension SizeChoice {
     var colour: Color { switch self { case .best: Look.violet; case .ipad: Look.blue; case .iphone: Look.green; case .memory: Look.gold; case .under: Look.plum } }
 }
 
+extension Job {
+    /// The name without the size at its end.
+    var baseName: String { let end = " " + choice.word; return name.hasSuffix(end) ? String(name.dropLast(end.count)) : name }
+}
+
 /// A button as big as its words: symbol + word in full colour, or only outlined.
 struct Pill: ButtonStyle {
     var colour: Color; var filled = true; var big = false; var wide = false

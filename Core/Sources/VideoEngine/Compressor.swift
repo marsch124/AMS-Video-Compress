@@ -40,7 +40,12 @@ public enum Compressor {
         let (size, fps) = try await track.load(.naturalSize, .nominalFrameRate)
         let seconds = try await asset.load(.duration).seconds
         let sound = try await !asset.loadTracks(withMediaType: .audio).isEmpty
-        return VideoFacts(width: abs(size.width), height: abs(size.height), fps: Double(fps), seconds: seconds, bytes: bytes, hasSound: sound)
+        let wrap = (asset as? AVURLAsset).flatMap { Words.wrap($0.url.lastPathComponent) }
+        return VideoFacts(width: abs(size.width), height: abs(size.height), fps: Double(fps), seconds: seconds, bytes: bytes, hasSound: sound, codec: await codec(asset), wrap: wrap)
+    }
+    public static func codec(_ asset: AVAsset) async -> String? {
+        guard let t = try? await asset.loadTracks(withMediaType: .video).first, let d = try? await t.load(.formatDescriptions).first else { return nil }
+        return Words.codec(CMFormatDescriptionGetMediaSubType(d))
     }
 
     /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.

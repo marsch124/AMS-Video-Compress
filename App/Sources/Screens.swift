@@ -58,6 +58,7 @@ extension Notification.Name { static let pickFiles = Notification.Name("pickFile
 
 struct VideoRow: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var scheme
     let v: VideoItem
     var body: some View {
         HStack(spacing: 4) {
@@ -65,16 +66,29 @@ struct VideoRow: View {
             if v.place.isCopy { Button { app.dropCopy(v) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.plum) }.buttonStyle(.plain).accessibilityLabel("Take out of the list").help("Take out of the list").accessibilityIdentifier("drop-copy") }
         }
     }
-    /// Where it lives, then the day and the length.
-    private var facts: String {
-        var s: [String] = []
-        if v.place.isCopy { s.append("Shared") }
+    /// Where it lives: a mark and a word.
+    private var from: (word: String, symbol: String, colour: Color) {
+        if v.place.isCopy { return ("Shared", "square.and.arrow.up", Look.plum) }
+        guard case .file(_, let p) = v.place else { return ("Photos", "photo.on.rectangle", Look.green) }
         #if os(macOS)
-        if case .file(_, let p) = v.place, !v.place.isCopy { s.append(URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent) } else if case .photos = v.place { s.append("Photos") }
+        return (URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent, "folder.fill", Look.brown)
+        #else
+        return ("Files", "folder.fill", Look.brown)
         #endif
-        if let d = v.date { s.append(d.formatted(.dateTime.day().month(.abbreviated).year())) }
+    }
+    /// The day and the length, then the format.
+    private func facts(_ whole: Bool) -> String {
+        var s: [String] = []
+        // Without a place a Photos video is named by its day: not twice.
+        if let date = v.date, date.formatted(.dateTime.day().month(.abbreviated).year()) != app.title(v) { s.append(date.formatted(whole ? .dateTime.day().month(.abbreviated).year() : .dateTime.month(.abbreviated).year())) }
         if v.facts.seconds > 0 { s.append(Words.time(v.facts.seconds)) }
         return s.joined(separator: " · ")
+    }
+    private func origin(_ facts: String) -> some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 3) { Image(systemName: from.symbol).imageScale(.medium); Text(from.word).lineLimit(1) }.fontWeight(.semibold).foregroundStyle(Look.ink(from.colour, scheme)).accessibilityIdentifier("from")
+            Text(facts).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+        }
     }
     private var row: some View {
         let on = app.selected.contains(v.id)
@@ -83,7 +97,9 @@ struct VideoRow: View {
                 Thumb(place: v.place, id: v.id)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(app.title(v)).font(.body.weight(.semibold)).lineLimit(1)
-                    Text(facts).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // Too narrow for the whole day: the month and year; the place keeps its word.
+                    ViewThatFits(in: .horizontal) { origin(facts(true)); origin(facts(false)) }.font(.caption)
+                    Text(app.format(v)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 2)
                 if let s = v.special { Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
@@ -92,7 +108,7 @@ struct VideoRow: View {
             }.card(5).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("video-\(v.title)").accessibilityAddTraits(on ? .isSelected : [])
-        .task { await app.nameByPlace(v) }
+        .task { await app.nameByPlace(v) }.task { await app.learnFormat(v) }
     }
 }
 
@@ -104,7 +120,7 @@ struct SizesPane: View {
         @Bindable var app = app
         VStack(spacing: 6) {
             if app.picked.isEmpty {
-                VStack(spacing: 8) { Image(systemName: "hand.tap.fill").font(.system(size: 38)).foregroundStyle(Look.violet); Text("Tick the videos to make smaller.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8)
+                VStack(spacing: 8) { Image(systemName: "hand.point.left.fill").font(.system(size: 38)).foregroundStyle(Look.violet); Text("Tick the videos to make smaller.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) { ForEach(app.picked) { v in
@@ -115,20 +131,27 @@ struct SizesPane: View {
                         }.buttonStyle(.plain).accessibilityIdentifier("strip-\(v.title)")
                     } }
                 }
-                HStack(spacing: 5) {
-                    tool("Compare", "rectangle.split.2x1.fill", Look.act) { app.comparing = app.focus }
-                    tool("Cut", "scissors", Look.indigo) { app.comparing = app.focus }
-                    tool("Name", "tag.fill", Look.brown) { if let f = app.focus { app.sheet = .name(f) } }
-                    if app.picked.count > 1 { tool("Join", "arrow.triangle.merge", Look.plum) { app.sheet = .join } }
-                    Spacer(minLength: 0)
+                // Two rows where one is too narrow: no word is cut.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { tools1; tools2; Spacer(minLength: 0) }
+                    VStack(alignment: .leading, spacing: 5) { HStack(spacing: 5) { tools1; Spacer(minLength: 0) }; HStack(spacing: 5) { tools2; Spacer(minLength: 0) } }
                 }
             }
+            if let v = app.focus.flatMap(app.item), !app.picked.isEmpty { Text("Now: \(app.format(v))").font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("format-now") }
             ScrollView { VStack(spacing: 5) { ForEach(SizeChoice.allCases) { SizeCard(c: $0) } } }.scrollBounceBehavior(.basedOnSize)
             if !app.picked.isEmpty {
                 (Text(Words.size(app.oldTotal)) + Text(" becomes ").foregroundStyle(.secondary) + Text(app.newTotal > 0 ? "about \(Words.size(app.newTotal))" : "…").bold()).font(.body).accessibilityIdentifier("sum")
             }
             Button { app.addToQueue() } label: { SymbolLabel("Add to queue", "plus") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).disabled(!app.canAdd).accessibilityIdentifier("add-to-queue")
         }
+    }
+    @ViewBuilder private var tools1: some View {
+        tool("Compare", "rectangle.split.2x1.fill", Look.act) { app.comparing = app.focus }
+        tool("Cut", "scissors", Look.indigo) { app.comparing = app.focus }
+    }
+    @ViewBuilder private var tools2: some View {
+        tool("Name", "tag.fill", Look.brown) { if let f = app.focus { app.sheet = .name(f) } }
+        if app.picked.count > 1 { tool("Join", "arrow.triangle.merge", Look.plum) { app.sheet = .join } }
     }
     private func tool(_ w: String, _ s: String, _ c: Color, _ go: @escaping () -> Void) -> some View { Button(action: go) { SymbolLabel(w, s) }.buttonStyle(Pill(colour: c)).accessibilityIdentifier("tool-\(w.lowercased())") }
 }
@@ -142,7 +165,7 @@ struct SizeCard: View {
             Button { app.toggle(c) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: c.symbol).font(.system(size: 28, weight: .semibold)).frame(width: 40)
-                    VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB) MB" : c.word).font(.title3.bold()); Text(c.line).font(.caption.weight(.medium)) }.lineLimit(1).minimumScaleFactor(0.8)
+                    VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB) MB" : c.word).font(.title3.bold()); Text(app.newFormat(c) ?? c.line).font(.caption.weight(.medium)) }.lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 2)
                     if !app.picked.isEmpty, c != .under { Text(words).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7) }
                 }.contentShape(Rectangle())
@@ -163,45 +186,102 @@ struct QueuePane: View {
     @State private var dragged: UUID?
     @State private var shift: CGFloat = 0
     @State private var target: UUID?
+    @State private var narrow = false
+    /// One video with all its sizes; named by its first job.
+    private struct Card: Identifiable { let jobs: [Job]; var id: UUID { jobs[0].id } }
     var body: some View {
+        // Every video stands in one place only: running, waiting or done.
+        let all = Queue.groups(app.jobs).map(Card.init), waiting = all.filter { Queue.state($0.jobs) == .waiting }, over = all.filter { Queue.state($0.jobs) == .done }
         ScrollView {
             VStack(spacing: 5) {
-                if let j = app.running { Heading(word: app.paused ? "Paused" : "Running", symbol: app.paused ? "pause.fill" : "play.fill", colour: Look.act); runningCard(j) }
-                else if app.paused || app.idle, !app.waiting.isEmpty { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
-                if !app.waiting.isEmpty { Heading(word: "Waiting · \(app.waiting.count)", symbol: "clock.fill", colour: Look.brown) }
-                ForEach(app.waiting) { row($0) }
-                let over = app.jobs.filter { [.done, .failed, .skipped].contains($0.state) }
-                if !over.isEmpty { Heading(word: "Done", symbol: "checkmark.circle.fill", colour: Look.indigo); ForEach(over) { DoneRow(j: $0) } }
+                if let c = all.first(where: { Queue.state($0.jobs) == .running }) { Heading(word: app.paused ? "Paused" : "Running", symbol: app.paused ? "pause.fill" : "play.fill", colour: Look.act); runningCard(c) }
+                else if app.paused || app.idle, !waiting.isEmpty { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
+                if !waiting.isEmpty { Heading(word: "Waiting · \(waiting.count)", symbol: "clock.fill", colour: Look.brown) }
+                ForEach(waiting) { row($0) }
+                if !over.isEmpty { Heading(word: "Done", symbol: "checkmark.circle.fill", colour: Look.indigo); ForEach(over) { c in VStack(spacing: 5) { face(c); lines(c) }.card(7) } }
                 if app.jobs.isEmpty { VStack(spacing: 8) { Image(systemName: "list.bullet").font(.system(size: 38)).foregroundStyle(Look.act); Text("Nothing is waiting.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8) }
             }.coordinateSpace(.named("queue"))
-        }.boxID("queue")
+        }.boxID("queue").onGeometryChange(for: Bool.self) { $0.size.width < 360 } action: { narrow = $0 }
     }
-    private func runningCard(_ j: Job) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) { JobFace(j: j); Text("\(Int(app.progress * 100))%").font(.title3.bold()).monospacedDigit().accessibilityIdentifier("running-part") }
-            ProgressView(value: app.fetching ?? app.progress).tint(Look.act)
+    private func title(_ c: Card) -> String { c.jobs[0].baseName }
+    private func face(_ c: Card) -> some View {
+        HStack(spacing: 8) {
+            if let clip = c.jobs[0].clips.first { Thumb(place: clip.place, id: clip.id) }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title(c)).font(.body.weight(.semibold)).lineLimit(1)
+                Text([Words.size(c.jobs[0].oldBytes), c.jobs[0].before].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+    /// One line for each size: what it will weigh, and how far it is.
+    private func lines(_ c: Card) -> some View {
+        let next = Queue.state(c.jobs) == .running ? c.jobs.first { $0.state == .waiting }?.id : nil
+        return ForEach(c.jobs) { j in
+            HStack(spacing: 8) {
+                Image(systemName: j.choice.symbol).font(.system(size: 20, weight: .semibold)).frame(width: 32)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { Text(j.choice.word).font(.headline); Text(Words.size(j.state == .done ? j.newBytes : j.planBytes)).font(.subheadline.weight(.semibold)).monospacedDigit() }
+                    if let f = j.after { Text(f).font(.caption.weight(.medium)) }
+                }.lineLimit(1)
+                Spacer(minLength: 2)
+                switch j.state {
+                case .running, .paused: Text("\(Int(app.progress * 100))%").font(.title3.bold()).monospacedDigit().accessibilityIdentifier("running-part")
+                case .waiting:
+                    if j.id == next { Text("Next").font(.subheadline.weight(.semibold)) }
+                    Button { app.remove(j) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)) }.buttonStyle(.plain).accessibilityLabel("Take \(j.choice.word) out of the queue").help("Take out of the queue").accessibilityIdentifier("queue-remove")
+                case .done:
+                    if !j.note.isEmpty { Text(j.note).font(.caption.weight(.semibold)) }
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).accessibilityLabel("Done")
+                case .failed: Image(systemName: "exclamationmark.triangle.fill"); Text(j.note).font(.caption.weight(.semibold)).multilineTextAlignment(.trailing)
+                case .skipped: Text(j.note).font(.caption.weight(.semibold)).multilineTextAlignment(.trailing)
+                }
+            }
+            .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 5).frame(minHeight: 36)
+            // The bar fills up in its own colour while this size is made; a failed one is red.
+            .background {
+                let colour = j.state == .failed ? Color(hex: "C62828") : j.choice.colour
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        colour
+                        if j.state == .running { Color.black.opacity(0.38); colour.frame(width: g.size.width * min(max(app.fetching ?? app.progress, 0), 1)) }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+    }
+    private func nameButton(_ c: Card) -> some View { Button { app.sheet = .nameJob(c.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).accessibilityIdentifier("queue-name") }
+    private func runningCard(_ c: Card) -> some View {
+        VStack(spacing: 5) {
+            face(c); lines(c)
             HStack(spacing: 6) {
                 if app.fetching != nil { Text("Fetching from iCloud").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
+                nameButton(c); Spacer()
                 Button { app.paused ? app.resume() : app.pause() } label: { SymbolLabel(app.paused ? "Go on" : "Pause", app.paused ? "play.fill" : "pause.fill") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("queue-pause")
-                Button { app.stop() } label: { SymbolLabel("Stop", "stop.fill") }.buttonStyle(Pill(colour: Look.plum)).accessibilityIdentifier("queue-stop")
+                Button { app.stop() } label: { SymbolLabel(c.jobs.count > 1 ? "Stop \(app.running?.choice.word ?? "")" : "Stop", "stop.fill") }.buttonStyle(Pill(colour: Look.plum)).accessibilityIdentifier("queue-stop")
             }
         }.card(7).boxID("queue-running")
     }
-    private func row(_ j: Job) -> some View {
-        HStack(spacing: 8) {
-            JobFace(j: j)
-            Button { app.remove(j) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.plum) }.buttonStyle(.plain).accessibilityLabel("Take out of the queue").accessibilityIdentifier("queue-remove")
-            Image(systemName: "line.3.horizontal").font(.system(size: 20, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 36).contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("queue"))
-                    .onChanged { d in dragged = j.id; shift = d.translation.height; target = frames.first { $0.key != j.id && $0.value.contains(CGPoint(x: $0.value.midX, y: d.location.y)) }?.key }
-                    .onEnded { _ in if let t = target { withAnimation { app.move(j.id, onto: t) } }; dragged = nil; target = nil; shift = 0 })
-                .accessibilityLabel("Move \(j.name)")
+    private func row(_ c: Card) -> some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 8) {
+                face(c)
+                // In a narrow column the button stands under the sizes, so the video's name stays readable.
+                if !narrow { nameButton(c) }
+                Image(systemName: "line.3.horizontal").font(.system(size: 20, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 36).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("queue"))
+                        .onChanged { d in dragged = c.id; shift = d.translation.height; target = frames.first { $0.key != c.id && $0.value.contains(CGPoint(x: $0.value.midX, y: d.location.y)) }?.key }
+                        .onEnded { _ in if let t = target { withAnimation { app.move(c.id, onto: t) } }; dragged = nil; target = nil; shift = 0 })
+                    .accessibilityLabel("Move \(title(c))")
+            }
+            lines(c)
+            if narrow { HStack { nameButton(c); Spacer() } }
         }
-        .card(5).overlay { if target == j.id { RoundedRectangle(cornerRadius: Look.corner).strokeBorder(Look.act, lineWidth: 3) } }
-        .background { GeometryReader { g in Color.clear.onChange(of: g.frame(in: .named("queue")), initial: true) { _, f in frames[j.id] = f } } }
-        .offset(y: dragged == j.id ? shift : 0).zIndex(dragged == j.id ? 1 : 0).boxID("queue-row")
-        .onDisappear { frames[j.id] = nil }
+        .card(7).overlay { if target == c.id { RoundedRectangle(cornerRadius: Look.corner).strokeBorder(Look.act, lineWidth: 3) } }
+        .background { GeometryReader { g in Color.clear.onChange(of: g.frame(in: .named("queue")), initial: true) { _, f in frames[c.id] = f } } }
+        .offset(y: dragged == c.id ? shift : 0).zIndex(dragged == c.id ? 1 : 0).boxID("queue-row")
+        .onDisappear { frames[c.id] = nil }
     }
 }
 struct JobFace: View {
@@ -210,7 +290,8 @@ struct JobFace: View {
         if let c = j.clips.first { Thumb(place: c.place, id: c.id) }
         VStack(alignment: .leading, spacing: 2) {
             Text(j.name).font(.body.weight(.semibold)).lineLimit(1)
-            HStack(spacing: 5) { SizeTag(c: j.choice); Text("\(Words.size(j.oldBytes)) → \(Words.size(j.state == .done ? j.newBytes : j.planBytes))").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8) }
+            Text(["Before", Words.size(j.oldBytes), j.before].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            HStack(spacing: 5) { SizeTag(c: j.choice); Text([Words.size(j.state == .done ? j.newBytes : j.planBytes), j.after].compactMap { $0 }.joined(separator: " · ")).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8) }
         }
         Spacer(minLength: 0)
     }
@@ -240,7 +321,7 @@ struct AfterRun: View {
             Hero(symbol: done.isEmpty ? "exclamationmark.circle.fill" : "checkmark.circle.fill", big: done.isEmpty ? "No new videos" : "\(done.count) new \(done.count == 1 ? "video" : "videos")", small: done.isEmpty ? "Nothing was changed" : "\(Words.size(done.reduce(0) { $0 + $1.newBytes })) in all")
             ScrollView { VStack(spacing: 5) {
                 if stage == 0 || places.isEmpty { ForEach(run) { DoneRow(j: $0) } } else { ForEach(places, id: \.self) { old($0) } }
-            } }.frame(height: min(330, CGFloat(stage == 0 || places.isEmpty ? run.count : places.count) * 61)).scrollBounceBehavior(.basedOnSize)
+            } }.frame(height: min(330, CGFloat(stage == 0 || places.isEmpty ? run.count * 74 : places.count * 61))).scrollBounceBehavior(.basedOnSize)
             if done.isEmpty || (stage >= 1 && places.isEmpty) {
                 if run.flatMap(\.clips).contains(where: { $0.place.isCopy }) { Text("The old video stays in the app you shared it from.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                 Button { app.answered(run, 2) } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("after-close")

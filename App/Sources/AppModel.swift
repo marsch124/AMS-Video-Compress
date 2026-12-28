@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreLocation
 import Photos
 import SwiftUI
@@ -12,7 +13,7 @@ struct Edit: Equatable { var name: String?; var tags: [String] = []; var from: D
 @MainActor @Observable
 final class AppModel {
     enum Filter { case biggest, oldAndBig }
-    enum Sheet: Identifiable { case name(String), join, settings, player([Job]), limit; var id: String { switch self { case .name(let i): "n" + i; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit" } } }
 
     var photoItems: [VideoItem] = [] { didSet { relist() } }
     var fileItems: [VideoItem] = [] { didSet { relist() } }
@@ -79,6 +80,7 @@ final class AppModel {
                 guard x.state == .running, let p = Library.saved(x.id) else { return x }
                 var x = x; x.state = .done; x.made = p; x.newBytes = Library.bytes(p); return x
             }).filter { !([.done, .failed, .skipped].contains($0.state) && $0.asked >= 2) }
+            jobs = Queue.groups(jobs).flatMap { $0 }   // a queue of 0.1 may have its sizes apart
         }
         NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.readCloud() }
@@ -288,6 +290,19 @@ final class AppModel {
         asking.remove(v.id)
     }
 
+    /// Formats of Photos videos, learned when their rows are seen.
+    private var codecs: [String: String] = [:]
+    private var askedCodec = Set<String>()
+    func learnFormat(_ v: VideoItem) async {
+        guard case .photos(let id) = v.place, askedCodec.insert(v.id).inserted else { return }
+        if let c = await Library.codec(photo: id) { codecs[v.id] = c }
+    }
+    func format(_ v: VideoItem) -> String { Words.format(v.facts, codec: codecs[v.id]) }
+    /// What the ticked videos become in this size, when it is the same for all of them.
+    func newFormat(_ c: SizeChoice) -> String? {
+        let all = Set(picked.map { (try? plan($0, c).get()).map(Words.newFormat) }); return all.count == 1 ? all.first! : all.isEmpty ? nil : (c == .under ? "" : c.line + " · ") + Words.newFormat(nil)
+    }
+
     // MARK: Sizes
 
     func facts(_ v: VideoItem) -> VideoFacts {
@@ -316,6 +331,7 @@ final class AppModel {
             // Two sizes that come out the same: once is enough.
             if p == before { same += 1; continue }; before = p
             new.append(Job(run: run, clips: [clip(v)], name: name(title(v), c), tags: edits[v.id]?.tags ?? [], choice: c, limitMB: limitMB, oldBytes: facts(v).bytes, planBytes: p.bytes))
+            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p)
         } }
         guard !new.isEmpty else { return }
         put(new)
@@ -323,6 +339,15 @@ final class AppModel {
         else if same > 0 { message = "\(same) \(same == 1 ? "copy was" : "copies were") left out: both sizes would give the same video." }
     }
     private func name(_ base: String, _ c: SizeChoice) -> String { "\(base) \(c.word)" }
+    /// A new name and tags for a video in the queue: for every size of it that is not saved yet.
+    func rename(_ id: UUID, _ base: String, tags: [String]) {
+        guard let g = Queue.groups(jobs).first(where: { $0.contains { $0.id == id } }) else { message = "This video is saved already, under its old name."; return }
+        let open = g.filter { [.waiting, .running].contains($0.state) && !saving.contains($0.id) }
+        for j in open { set(j.id) { $0.name = name(base, j.choice); $0.tags = tags } }
+        if open.count < g.filter({ $0.state != .skipped && $0.state != .failed }).count { message = open.isEmpty ? "This video is saved already, under its old name." : "One size was saved already, under its old name." }
+    }
+    /// Being written to its place just now: too late for another name.
+    private var saving = Set<UUID>()
 
     func addJoined(_ order: [VideoItem], name n: String) {
         let run = UUID(); let old = order.reduce(Int64(0)) { $0 + facts($1).bytes }
@@ -339,7 +364,8 @@ final class AppModel {
 
     var running: Job? { jobs.first { $0.state == .running } }
     var waiting: [Job] { jobs.filter { $0.state == .waiting } }
-    var open: Int { jobs.filter { [.waiting, .running].contains($0.state) }.count }
+    /// Videos, not copies.
+    var open: Int { Queue.groups(jobs).filter { Queue.state($0) != .done }.count }
 
     /// Nothing is being made just now.
     var idle: Bool { worker == nil }
@@ -413,11 +439,16 @@ final class AppModel {
                 else if await Compressor.hasMoreSounds(p) { only = "The second sound track is only in the old one" }
             }
             set(j.id) { $0.onlyOld = only }
+            if j.clips.count == 1, let v = item(j.clips[0].id), let c = await Compressor.codec(pieces[0].asset) { codecs[v.id] = c; let f = format(v); set(j.id) { $0.before = f } }
             let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined) { p in
                 Task { @MainActor in if self.runningID == j.id { self.progress = p; self.told() } }
             }
             withExtendedLifetime(held) {}
-            let (made, note) = try await Library.save(tmp, job: j)
+            // Read from the new video itself, not from the plan.
+            if let f = try? await Compressor.facts(AVURLAsset(url: tmp), bytes: bytes) { set(j.id) { $0.after = Words.format(f) } }
+            // The name may have been changed since it was started.
+            saving.insert(j.id); defer { saving.remove(j.id) }
+            let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)
             set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note }
             Library.saving(j.id, nil); breaks = 0
         } catch EngineError.stopped { set(j.id) { $0.state = .skipped; $0.note = "Stopped" } }

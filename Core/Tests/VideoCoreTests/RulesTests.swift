@@ -72,6 +72,26 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(Queue.runToAsk(good).count, 2)
     }
 
+    func testEachVideoIsOneCardAndMovesWhole() {
+        func j(_ n: String, _ c: SizeChoice, _ run: UUID, _ s: JobState = .waiting) -> Job { var j = Job(run: run, clips: [Clip(id: n, place: .photos(id: n))], name: n + c.rawValue, tags: [], choice: c, limitMB: 500, oldBytes: 9, planBytes: 1); j.state = s; return j }
+        let r = UUID(), a1 = j("a", .best, r, .running), a2 = j("a", .iphone, r), b1 = j("b", .best, r), b2 = j("b", .iphone, r), c = j("c", .best, UUID())
+        let all = [a1, a2, b1, b2, c], g = Queue.groups(all)
+        XCTAssertEqual(g.map(\.count), [2, 2, 1]); XCTAssertEqual(g.map(Queue.state), [.running, .waiting, .waiting])
+        XCTAssertEqual(Queue.move(all, c.id, onto: b2.id).map(\.id), [a1, a2, c, b1, b2].map(\.id))
+        XCTAssertEqual(Queue.move(all, c.id, onto: a2.id), all); XCTAssertEqual(Queue.move(all, b1.id, onto: b2.id), all)
+        XCTAssertEqual(Queue.groups([a1, b1, a2]).flatMap { $0 }.map(\.id), [a1, a2, b1].map(\.id))
+    }
+
+    func testFormatWords() throws {
+        XCTAssertEqual(Words.format(VideoFacts(width: 2160, height: 3840, fps: 30, seconds: 1, bytes: 1, codec: Words.codec(0x61766331), wrap: Words.wrap("a.mov"))), "4K · H.264 · MOV")
+        XCTAssertEqual(Words.format(VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 1, bytes: 1, wrap: "MP4")), "Full HD · MP4")
+        XCTAssertEqual(Words.codec(0x68766331), "HEVC"); XCTAssertEqual(Words.picture(1920, 1440), "1440p"); XCTAssertEqual(Words.picture(0, 0), "")
+        XCTAssertEqual(Words.newFormat(plan(lake, .iphone)), "Full HD · HEVC · MOV"); XCTAssertEqual(Words.newFormat(nil), "HEVC · MOV")
+        // A queue saved by 0.1 has no formats and must still open.
+        let j = Job(run: UUID(), clips: [Clip(id: "a", place: .photos(id: "a"))], name: "n", tags: [], choice: .best, limitMB: 1, oldBytes: 1, planBytes: 1)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(j), as: UTF8.self).contains("before")); XCTAssertEqual(try JSONDecoder().decode(Job.self, from: JSONEncoder().encode(j)), j)
+    }
+
     // MARK: 0.2: the videos on this Mac, and Share
 
     private func temp() throws -> URL { let d = FileManager.default.temporaryDirectory.appendingPathComponent("vc-" + UUID().uuidString); try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); addTeardownBlock { try? FileManager.default.removeItem(at: d) }; return d.resolvingSymlinksInPath() }

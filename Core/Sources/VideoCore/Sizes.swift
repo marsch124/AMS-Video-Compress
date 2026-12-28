@@ -34,7 +34,11 @@ public struct VideoFacts: Codable, Sendable, Equatable {
     public var seconds: Double
     public var bytes: Int64
     public var hasSound: Bool
-    public init(width: Double, height: Double, fps: Double, seconds: Double, bytes: Int64, hasSound: Bool = true) {
+    /// How the picture is packed ("H.264") and in what kind of file ("MOV"); nil while not known.
+    public var codec: String?
+    public var wrap: String?
+    public init(width: Double, height: Double, fps: Double, seconds: Double, bytes: Int64, hasSound: Bool = true, codec: String? = nil, wrap: String? = nil) {
+        self.codec = codec; self.wrap = wrap
         self.width = width; self.height = height; self.fps = fps; self.seconds = seconds; self.bytes = bytes; self.hasSound = hasSound
     }
     /// The size of the part that is kept when the ends are cut.
@@ -128,6 +132,37 @@ public enum Words {
         let s = Int(max(seconds, 0).rounded())
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
+    /// "4K", "Full HD": by the shorter side, so an upright video has the same word. In between: the figure itself.
+    public static func picture(_ width: Double, _ height: Double) -> String {
+        let s = Int(min(width, height).rounded())
+        switch s {
+        case ..<1: return ""
+        case 4320...: return "8K"
+        case 2000..<4320: return "4K"
+        case 1080: return "Full HD"
+        case 720: return "HD"
+        default: return "\(s)p"
+        }
+    }
+    /// "4K · H.264 · MOV"; what is not known is left out.
+    public static func format(_ f: VideoFacts, codec: String? = nil) -> String { [picture(f.width, f.height), codec ?? f.codec ?? "", f.wrap ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// What every new video is.
+    public static func newFormat(_ p: Plan?) -> String { [p.map { picture(Double($0.width), Double($0.height)) } ?? "", "HEVC", "MOV"].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// The word for a four-letter code of the system.
+    public static func codec(_ code: UInt32) -> String {
+        let t = String(decoding: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }, as: UTF8.self)
+        switch t {
+        case "avc1", "avc3": return "H.264"
+        case "hvc1", "hev1", "dvh1", "dvhe": return "HEVC"
+        case "mp4v": return "MPEG-4"
+        case "jpeg", "mjpa", "mjpb": return "Motion JPEG"
+        case "av01": return "AV1"
+        case _ where t.hasPrefix("ap"): return "ProRes"
+        default: return t.trimmingCharacters(in: .whitespaces).uppercased()
+        }
+    }
+    /// "MOV", "MP4" from a file's name.
+    public static func wrap(_ fileName: String) -> String? { let e = (fileName as NSString).pathExtension.uppercased(); return e.isEmpty ? nil : e == "QT" ? "MOV" : e }
     /// A name that is safe as a file name on every device.
     public static func fileName(_ wanted: String, fallback: String = "Video") -> String {
         let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)

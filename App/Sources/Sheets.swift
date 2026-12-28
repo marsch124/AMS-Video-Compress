@@ -5,17 +5,28 @@ import VideoCore
 struct NameSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    let v: VideoItem
+    let place: Place, id: String, date: Date?
+    /// What stands there at first.
+    let begin: (name: String, tags: [String])
+    let save: (String, [String]) -> Void
+    init(v: VideoItem, app: AppModel) {
+        place = v.place; id = v.id; date = v.date; begin = (app.title(v), app.edits[v.id]?.tags ?? [])
+        save = { n, t in var e = app.edits[v.id] ?? Edit(); e.name = n.isEmpty || n == app.ownTitle(v) ? nil : n; e.tags = t; app.edits[v.id] = e }
+    }
+    init?(job: UUID, app: AppModel) {
+        guard let j = app.jobs.first(where: { $0.id == job }), let c = j.clips.first else { return nil }
+        place = c.place; id = c.id; date = app.item(c.id)?.date; begin = (j.baseName, j.tags)
+        save = { n, t in app.rename(job, n.isEmpty ? j.baseName : n, tags: t) }
+    }
     @State private var name = ""; @State private var tags: [String] = []; @State private var fresh = ""
     var body: some View {
         VStack(spacing: 7) {
             SheetHead(title: "Name and tags", cancel: { dismiss() }) {
                 takeFresh()
-                var e = app.edits[v.id] ?? Edit(); let n = name.trimmingCharacters(in: .whitespaces)
-                e.name = n.isEmpty || n == app.ownTitle(v) ? nil : n; e.tags = tags; app.edits[v.id] = e; dismiss()
+                save(name.trimmingCharacters(in: .whitespaces), tags); dismiss()
             }
             ScrollView { VStack(spacing: 7) {
-                Thumb(place: v.place, id: v.id + "·big", width: nil, height: 180, side: 1000)
+                Thumb(place: place, id: id + "·big", width: nil, height: 180, side: 1000)
                 HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)).accessibilityIdentifier("name-field") }.card(7)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) { Badge(symbol: "tag.fill", colour: Look.brown); Text("Tags").font(.headline) }
@@ -27,12 +38,12 @@ struct NameSheet: View {
                     HStack { TextField("New tag", text: $fresh).textFieldStyle(.roundedBorder).onSubmit(takeFresh); Button(action: takeFresh) { SymbolLabel("Add", "plus") }.buttonStyle(Pill(colour: Look.act)).disabled(fresh.trimmingCharacters(in: .whitespaces).isEmpty) }
                     Text(isPhoto ? "In Photos, a tag is an album." : filesLine).font(.caption).foregroundStyle(.secondary)
                 }.card(7)
-                HStack(spacing: 10) { Badge(symbol: "calendar", colour: Look.indigo); VStack(alignment: .leading, spacing: 0) { Text("Date, kept").font(.caption).foregroundStyle(.secondary); Text(v.date?.formatted(date: .long, time: .shortened) ?? "No date").font(.headline) } }.card(7)
+                HStack(spacing: 10) { Badge(symbol: "calendar", colour: Look.indigo); VStack(alignment: .leading, spacing: 0) { Text("Date, kept").font(.caption).foregroundStyle(.secondary); Text(date?.formatted(date: .long, time: .shortened) ?? "No date").font(.headline) } }.card(7)
             } }
         }.padding(10).background(Look.page).macSheet(460, 600)
-        .onAppear { name = app.title(v); tags = app.edits[v.id]?.tags ?? [] }
+        .onAppear { name = begin.name; tags = begin.tags }
     }
-    private var isPhoto: Bool { if case .photos = v.place { true } else { false } }
+    private var isPhoto: Bool { if case .photos = place { true } else { false } }
     private var filesLine: String {
         #if os(macOS)
         "For files, a tag is a Finder tag."

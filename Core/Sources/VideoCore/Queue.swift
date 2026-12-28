@@ -46,6 +46,9 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var state: JobState = .waiting
     public var newBytes: Int64 = 0
     public var made: Place?
+    /// The format of the old video and of the new one. A queue of 0.1 has none.
+    public var before: String?
+    public var after: String?
     public var note: String = ""
     /// Something that lives only in the old video (full colours of a joined HDR video, a second sound): said, and not ticked for removal.
     public var onlyOld: String?
@@ -67,14 +70,27 @@ public enum Queue {
         jobs.map { j in var j = j; if j.state == .running { j.state = .waiting }; return j }
     }
 
-    /// The dragged one takes the target's place; only waiting ones move.
+    /// The jobs of one old video in one run (one for each size) belong together: one card in the queue.
+    public static func groups(_ jobs: [Job]) -> [[Job]] {
+        struct Key: Hashable { let run: UUID, clips: [Clip] }
+        var order: [Key] = [], all: [Key: [Job]] = [:]
+        for j in jobs { let k = Key(run: j.run, clips: j.clips); if all[k] == nil { order.append(k) }; all[k, default: []].append(j) }
+        return order.map { all[$0]! }
+    }
+    /// Where a card stands: each video is in exactly one part of the list.
+    public static func state(_ group: [Job]) -> JobState {
+        if group.contains(where: { $0.state == .running }) { return .running }
+        return group.contains { $0.state == .waiting } ? .waiting : .done
+    }
+
+    /// The dragged video takes the target's place, with all its sizes; only waiting ones move.
     public static func move(_ jobs: [Job], _ id: UUID, onto target: UUID) -> [Job] {
-        guard id != target, let from = jobs.firstIndex(where: { $0.id == id }), let to = jobs.firstIndex(where: { $0.id == target }),
-              jobs[from].state == .waiting, jobs[to].state == .waiting else { return jobs }
-        var out = jobs
-        let one = out.remove(at: from)
-        out.insert(one, at: to)
-        return out
+        var g = groups(jobs)
+        let at = { (id: UUID) in g.firstIndex { $0.contains { $0.id == id } } }
+        guard let from = at(id), let to = at(target), from != to, state(g[from]) == .waiting, state(g[to]) == .waiting else { return jobs }
+        let one = g.remove(at: from)
+        g.insert(one, at: to)
+        return g.flatMap { $0 }
     }
 
     /// The oldest run that is finished and still has a question open.

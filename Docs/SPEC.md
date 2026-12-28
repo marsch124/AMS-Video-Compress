@@ -12,7 +12,9 @@ Make videos smaller without thinking about technical settings. Mac is the main d
   - Folders the system does not allow are named under the buttons.
 - Share › Compress (extension, all devices, up to 200 videos): see 2b.
 - Always biggest first. "Old and big" shows only videos over 1 year old and over 500 MB.
-- A row shows picture, name, date, length and weight; on the Mac also the folder, or Photos. The two sorting buttons are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
+- A row shows picture, name, date, length and weight; where it comes from (mark and word: Photos, the folder on the Mac, Files on iPhone and iPad, Shared); and its format.
+- Format = picture size (8K, 4K, Full HD, HD, otherwise the shorter side, such as 1440p), packing (H.264, HEVC, ProRes …) and kind of file. The packing of a Photos video is read when its row is seen, only if the video lies on the device; otherwise it is left out until the video is made. The new format is read from the new video itself. New videos are always HEVC in a MOV file.
+- The two sorting buttons are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
 - Slow motion, Cinematic and Spatial videos carry a lock and cannot be ticked: they would lose what makes them special.
 
 ## 2b. Share
@@ -23,6 +25,9 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 - macOS shows a new Share extension only after it is switched on once in System Settings (Login Items & Extensions, Sharing); a row in the app's Settings opens that page.
 - New videos from shared copies go where new videos from files go.
 - iPhone and iPad: "Choose a size" opens the app. If the system does not allow it, the page says to open the app. Mac: the app comes to the front by itself.
+
+## 2c. The window on Mac and iPad
+Three columns: the videos, with Add videos under them; the sizes, with Add to queue under them; the queue, with the cog for Settings at the bottom right. iPhone: two tabs, Add videos and the cog at the top.
 
 ## 3. Sizes
 - Best (up to 4K), iPad, iPhone (Full HD), Memory (small), Under a limit the user sets (each video, 500 MB at first).
@@ -40,11 +45,13 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 - Dragging the ends of the strip cuts the video. "Use …" takes the size and the cut; Cancel (Escape) changes nothing.
 
 ## 5. Name, tags, join
-- Name and tags per video. Photos: a tag is an album. Files on the Mac: a Finder tag.
+- Name and tags per video, before it is queued or on its card in the queue; there it counts for every size not saved yet, and the app says so when one was saved already. The size word is added at the end.
+- In Photos the name is the file name of the new video (seen in its info; Photos shows no names under pictures). Photos: a tag is an album. Files on the Mac: a Finder tag.
 - Join makes one video of all ticked ones, in the order set by dragging, oldest first to begin with.
 
 ## 6. Queue
-- One video at a time. Waiting ones can be reordered by their handle or taken out. Pause, Go on, Stop (Stop leaves that one out; the next one starts).
+- One card per old video, with a full-colour bar for each size (the bar fills while it is made): its symbol, weight and its percentage, "Next", a tick, or why it was left out. A video stands in one part only: Running, Waiting or Done. The count on Waiting and on the iPhone tab counts videos.
+- One new video is made at a time. Dragging the handle moves a video with all its sizes; the cross takes one size out. Pause, Go on, Stop (Stop leaves the running size out; the next one starts; with several sizes the button names it).
 - The queue is kept on the device. A video that was running when the app closed starts again from its beginning.
 - iPhone and iPad (iOS 26): the queue asks the system to go on in the background, with its progress on the Lock Screen. If the system says no, it waits until the app is open again.
 

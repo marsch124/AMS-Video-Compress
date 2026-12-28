@@ -91,7 +91,7 @@ enum Library {
     // MARK: The videos on this Mac
 
     /// What was read from a file once, so the next look through the Mac is quick.
-    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data? }
+    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data?; var codec: String? }
     static let knownFile = support.appendingPathComponent("mac-facts.json")
 
     /// `have`: what is listed already, by key. Gives rows in portions, biggest first, and at the end the whole list.
@@ -106,6 +106,8 @@ enum Library {
         for f in found {
             if Task.isCancelled { return }
             var k = known[f.key]
+            // Remembered before the format was: read once more.
+            if let old = k, old.codec == nil, !old.broken, old.special == nil { k = nil }
             if k == nil {
                 if f.cloudOnly { k = Known(date: f.made, special: cloudWord) }
                 else {
@@ -125,7 +127,7 @@ enum Library {
             if k.mark == nil { let m = bookmark(f.url); k.mark = m.isEmpty ? nil : m }
             used[f.key] = k
             let v = have[f.key] ?? VideoItem(id: "file:" + f.url.path, place: .file(bookmark: k.mark ?? Data(), path: f.url.path), title: f.url.deletingPathExtension().lastPathComponent, date: k.date,
-                                             facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound), special: k.special)
+                                             facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound, codec: k.codec, wrap: Words.wrap(f.url.path)), special: k.special)
             keys[f.key] = v; out.append(v); fresh.append(v)
             if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], [], 0) }
         }
@@ -135,7 +137,7 @@ enum Library {
     private static func read(_ f: Walk.Found) async -> Known {
         let asset = AVURLAsset(url: f.url); var n = Known(date: f.made)
         guard let x = try? await Compressor.facts(asset, bytes: f.bytes) else { n.broken = true; return n }
-        n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.special = await Compressor.special(asset)
+        n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.codec = x.codec; n.special = await Compressor.special(asset)
         if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { n.date = d }
         return n
     }
@@ -165,7 +167,8 @@ enum Library {
 
     /// Every video in Photos. The weights are read one by one, so new rows come in portions, and at the end the whole list.
     static func photos(_ portion: @escaping @MainActor ([VideoItem], Bool) -> Void) async {
-        let known = (UserDefaults.standard.dictionary(forKey: "weights") as? [String: Int]) ?? [:]
+        let known = (UserDefaults.standard.dictionary(forKey: "weights") as? [String: Int]) ?? [:], knownWraps = (UserDefaults.standard.dictionary(forKey: "wraps") as? [String: String]) ?? [:]
+        var wraps: [String: String] = [:]
         let o = PHFetchOptions(); o.sortDescriptors = [NSSortDescriptor(key: "duration", ascending: false)]
         let all = PHAsset.fetchAssets(with: .video, options: o)
         var out: [VideoItem] = [], fresh: [VideoItem] = [], weights: [String: Int] = [:], learned = known
@@ -173,17 +176,19 @@ enum Library {
             if Task.isCancelled { return }
             let a = all.object(at: i)
             let key = a.localIdentifier + "·\(Int(a.modificationDate?.timeIntervalSince1970 ?? 0))"
-            let bytes = known[key] ?? weight(a)
+            var bytes = known[key] ?? 0, wrap = knownWraps[key]
+            if bytes == 0 || wrap == nil { let r = resource(a); bytes = bytes > 0 ? bytes : weight(r); wrap = r.flatMap { Words.wrap($0.originalFilename) } }
+            if let wrap { wraps[key] = wrap }
             if bytes > 0 { weights[key] = bytes; learned[key] = bytes }
             let day = a.creationDate?.formatted(.dateTime.day().month(.abbreviated).year()) ?? "Video"
             let v = VideoItem(id: "photo:" + a.localIdentifier, place: .photos(id: a.localIdentifier), title: day, date: a.creationDate,
-                                 facts: VideoFacts(width: Double(a.pixelWidth), height: Double(a.pixelHeight), fps: 30, seconds: a.duration, bytes: Int64(bytes)),
+                                 facts: VideoFacts(width: Double(a.pixelWidth), height: Double(a.pixelHeight), fps: 30, seconds: a.duration, bytes: Int64(bytes), wrap: wrap),
                                  special: special(a), coordinate: a.location?.coordinate)
             out.append(v); fresh.append(v)
             if i % 500 == 499 { let now = fresh; fresh = []; await portion(now, false) }
             if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights") }
         }
-        UserDefaults.standard.set(weights, forKey: "weights")
+        UserDefaults.standard.set(weights, forKey: "weights"); UserDefaults.standard.set(wraps, forKey: "wraps")
         let now = out; await portion(now, true)
     }
     static func special(_ a: PHAsset) -> String? {
@@ -193,10 +198,18 @@ enum Library {
         if a.mediaSubtypes.contains(.videoTimelapse) { return nil }
         return nil
     }
-    static func weight(_ a: PHAsset) -> Int {
+    static func resource(_ a: PHAsset) -> PHAssetResource? {
         let r = PHAssetResource.assetResources(for: a)
-        guard let one = r.first(where: { $0.type == .fullSizeVideo }) ?? r.first(where: { $0.type == .video }) else { return 0 }
-        return (one.value(forKey: "fileSize") as? NSNumber)?.intValue ?? 0
+        return r.first { $0.type == .fullSizeVideo } ?? r.first { $0.type == .video }
+    }
+    static func weight(_ r: PHAssetResource?) -> Int { (r?.value(forKey: "fileSize") as? NSNumber)?.intValue ?? 0 }
+    static func weight(_ a: PHAsset) -> Int { weight(resource(a)) }
+    /// How a Photos video is packed, read only when it lies on this device: never fetched for this.
+    static func codec(photo id: String) async -> String? {
+        guard let a = photo(id) else { return nil }
+        let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current
+        let v: OpenVideo? = await withCheckedContinuation { c in PHImageManager.default().requestAVAsset(forVideo: a, options: o) { x, _, _ in c.resume(returning: x.map { OpenVideo(asset: $0, url: nil) }) } }
+        guard let v else { return nil }; return await Compressor.codec(v.asset)
     }
     static func photo(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
 

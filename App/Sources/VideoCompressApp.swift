@@ -75,7 +75,8 @@ struct RootView: View {
         // On iPhone the size page shows its own sheets while it is open.
         .sheet(item: Binding(get: { choosingSize ? nil : app.sheet }, set: { if !choosingSize { app.sheet = $0 } })) { s in
             switch s {
-            case .name(let id): if let v = app.item(id) { NameSheet(v: v) }
+            case .name(let id): if let v = app.item(id) { NameSheet(v: v, app: app) }
+            case .nameJob(let id): NameSheet(job: id, app: app)
             case .join: JoinSheet()
             case .limit: LimitSheet()
             case .settings: SettingsSheet()
@@ -88,6 +89,10 @@ struct RootView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in app.disksChanged() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in app.disksChanged() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look(); Task { await app.takeShared() } }
+        #endif
+        #if os(iOS)
+        // iPad window made wider while the size page was open: that page is gone, and nothing may wait for it.
+        .onChange(of: width) { _, w in if w == .regular { choosingSize = false; closing = false } }
         #endif
         .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
     }
@@ -104,14 +109,17 @@ struct RootView: View {
         if width == .regular { three } else { phone }
         #endif
     }
-    private var bar: some View {
-        HStack(spacing: 6) {
-            Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act, wide: true)).accessibilityIdentifier("add-files")
-            Button { app.sheet = .settings } label: { SymbolLabel("Settings", "gearshape.fill") }.buttonStyle(Pill(colour: Look.indigo, wide: true)).accessibilityIdentifier("open-settings")
-        }
-    }
+    /// Mac and iPad: each column ends with what belongs to it. Videos come in on the left, go to the queue in the middle; the cog stands in the corner.
     private var three: some View {
-        HStack(alignment: .top, spacing: 10) { VideosPane(); SizesPane(); VStack(spacing: 6) { bar; QueuePane() } }.padding(10)
+        HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 6) { VideosPane(); Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("add-files") }
+            SizesPane()
+            VStack(spacing: 6) { QueuePane(); HStack { Spacer(); cog } }
+        }.padding(10)
+    }
+    private var cog: some View {
+        Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.indigo, in: Circle()) }
+            .buttonStyle(.plain).accessibilityLabel("Settings").help("Settings").accessibilityIdentifier("open-settings")
     }
     #if os(iOS)
     private var phone: some View {
@@ -119,7 +127,7 @@ struct RootView: View {
         return TabView(selection: $app.tab) {
             Tab("Videos", systemImage: "film.stack", value: 0) {
                 VStack(spacing: 6) {
-                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.act, in: Circle()) }.accessibilityLabel("Settings").accessibilityIdentifier("open-settings") }
+                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); cog }
                     VideosPane()
                     if !app.picked.isEmpty { Button { choosingSize = true } label: { SymbolLabel("Next · \(app.picked.count) \(app.picked.count == 1 ? "video" : "videos")", "arrow.right") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("next") }
                 }.padding(.horizontal, 8).padding(.bottom, 6).background(Look.page)
@@ -135,7 +143,7 @@ struct RootView: View {
             VStack(spacing: 6) { HStack { Button { choosingSize = false } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false)); Spacer(); Text("Size").font(.title2.bold()); Spacer(); Color.clear.frame(width: 84, height: 1) }; SizesPane() }.padding(8)
             if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id) }
         }
-        .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
+        .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v, app: app) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
         .alert("AMS Video Compress", isPresented: Binding(get: { choosingSize && !app.selected.isEmpty && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
         .onChange(of: app.selected) { _, s in if s.isEmpty { closing = true; choosingSize = false } }
     }
@@ -153,8 +161,12 @@ struct RootView: View {
         case "join": app.sheet = .join
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
-        case "size": choosingSize = true
+        case "size":
+            #if os(iOS)
+            choosingSize = width != .regular
+            #endif
         case "queue": app.addToQueue()
+        case "name-queue": app.addToQueue(); try? await Task.sleep(for: .milliseconds(300)); if let j = app.waiting.last { app.sheet = .nameJob(j.id) }
         case "remove":   // the whole path to the Trash, for a check with invented videos
             app.addToQueue()
             while app.asked.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }

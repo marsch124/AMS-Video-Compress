@@ -30,4 +30,23 @@ final class ShareUITests: XCTestCase {
         app.buttons["drop-copy"].tap(); XCTAssertTrue(app.buttons["drop-copy"].waitForNonExistence(timeout: 5))
         #endif
     }
+
+    /// A name given on the card in the queue must be the file name in Photos. Same conditions, and Photos allowed (simctl privacy).
+    func testNameInPhotos() throws {
+        #if os(iOS)
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHARE"] == "1")
+        continueAfterFailure = false
+        func pic(_ n: String) { let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = n; a.lifetime = .keepAlways; add(a) }
+        let app = XCUIApplication(); app.launch()
+        let video = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-'")).firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 20), app.debugDescription); video.tap()
+        app.buttons["next"].tap(); app.buttons["size-memory"].tap()
+        XCTAssertTrue(app.buttons["tool-name"].waitForExistence(timeout: 5)); app.buttons["tool-name"].tap()
+        let f = app.textFields["name-field"]; XCTAssertTrue(f.waitForExistence(timeout: 5)); f.tap(); f.press(forDuration: 1); if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
+        f.typeText("Harbour morning"); app.buttons["sheet-save"].tap()
+        app.buttons["add-to-queue"].tap()
+        XCTAssertTrue(app.staticTexts["question-show"].waitForExistence(timeout: 90), app.debugDescription); pic("asked")
+        app.buttons["show-no"].tap(); app.buttons["remove-no"].tap()
+        #endif
+    }
 }
