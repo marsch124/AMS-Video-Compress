@@ -16,6 +16,14 @@ final class AppModel {
 
     var photoItems: [VideoItem] = [] { didSet { relist() } }
     var fileItems: [VideoItem] = [] { didSet { relist() } }
+    /// Found in the folders of this Mac the user allowed (Mac only).
+    var macItems: [VideoItem] = [] { didSet { relist() } }
+    var macLoading = false
+    /// Folders below the allowed ones that the system did not let the app read.
+    var macUnread: [String] = []
+    /// The allowed folders, open for as long as the app runs; and those that are not there now.
+    private(set) var macFolders: [URL] = []
+    private(set) var macMissing = 0
     var loading = false
     var photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     var filter = Filter.biggest { didSet { relist() } }
@@ -51,15 +59,14 @@ final class AppModel {
     private var photosChanged = true
     private var watch: PhotosWatch?
     private var activity: NSObjectProtocol?
-    private let jobsFile: URL = {
-        let d = URL.applicationSupportDirectory.appendingPathComponent("AMSVideoCompress", isDirectory: true)
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d.appendingPathComponent(LaunchArg.has("-demo") ? "queue-demo.json" : "queue.json")
-    }()
+    private let jobsFile = Library.support.appendingPathComponent(LaunchArg.has("-demo") ? "queue-demo.json" : "queue.json")
     static let isDemo = LaunchArg.has("-demo")
     private var cloud: NSUbiquitousKeyValueStore? { AppModel.isDemo ? nil : .default }
 
     init() {
+        #if os(macOS)
+        openMacFolders()   // before the queue: its files may lie in them
+        #endif
         if !AppModel.isDemo, let d = try? Data(contentsOf: jobsFile), let j = try? JSONDecoder().decode([Job].self, from: d) {
             // Finished and asked: no need to keep it.
             jobs = Queue.afterRestart(j.map { x in
@@ -77,8 +84,10 @@ final class AppModel {
 
     // MARK: The list
 
-    var all: [VideoItem] { fileItems + photoItems }
+    private(set) var all: [VideoItem] = []
     private func relist() {
+        let added = Set(fileItems.map(\.id))
+        all = fileItems + macItems.filter { !added.contains($0.id) } + photoItems
         index = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let l = filter == .oldAndBig ? all.filter { Rules.isOldAndBig(date: $0.date, bytes: $0.facts.bytes) } : all
         shown = l.sorted { $0.facts.bytes > $1.facts.bytes }
@@ -89,6 +98,7 @@ final class AppModel {
     func ownTitle(_ v: VideoItem) -> String { placeNames[v.id] ?? v.title }
 
     func toggle(_ v: VideoItem) {
+        if v.special == Library.cloudWord { message = "This video is only in the cloud. Open it once in Finder; then it can be made smaller here."; return }
         if let why = v.special { message = "\(why) videos lose what makes them special when they are made smaller, so the app leaves them as they are."; return }
         if let i = selected.firstIndex(of: v.id) { selected.remove(at: i); if focus == v.id { focus = selected.first } }
         else { selected.append(v.id); focus = v.id }
@@ -110,11 +120,109 @@ final class AppModel {
                 if over { self.photoItems = items } else if first { self.photoItems += items }
                 if over {
                     self.loading = false
-                    self.selected.removeAll { self.index[$0] == nil }; if let f = self.focus, self.index[f] == nil { self.focus = self.selected.first }
+                    self.tidySelection()
                 }
             }
         }
     }
+    #if os(macOS)
+    // MARK: The videos on this Mac
+
+    private var macKeys: [String: VideoItem] = [:]
+    private var macTask: Task<Void, Never>?
+    private var macRead = Date.distantPast
+    static var home: URL { getpwuid(getuid()).flatMap { $0.pointee.pw_dir }.map { URL(fileURLWithPath: String(cString: $0), isDirectory: true) } ?? .homeDirectory }
+
+    private func openMacFolders() {
+        for u in macFolders { u.stopAccessingSecurityScopedResource() }
+        macFolders = []; macMissing = 0
+        if AppModel.isDemo { if let d = LaunchArg.value("-mac") { macFolders = [URL(fileURLWithPath: d, isDirectory: true)] }; return }
+        for d in (UserDefaults.standard.array(forKey: "macFolders") as? [Data]) ?? [] {
+            var stale = false
+            if let u = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale), u.startAccessingSecurityScopedResource() { macFolders.append(u) } else { macMissing += 1 }
+        }
+    }
+    /// One window of the system: the home folder is already chosen, one click is enough. Another folder or disk works too.
+    func chooseMacFolder() {
+        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = true
+        p.directoryURL = AppModel.home; p.prompt = "Show Videos"
+        p.message = "Click Show Videos to list every video in your home folder. Or choose another folder or disk first."
+        guard p.runModal() == .OK, !p.urls.isEmpty else { return }
+        let new = p.urls.compactMap { try? $0.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) }
+        guard new.count == p.urls.count else { message = "The app was not allowed to remember that folder. Please choose it again."; return }
+        UserDefaults.standard.set(new, forKey: "macFolders"); openMacFolders(); macTask?.cancel(); macLoading = false; macItems = []; macRead = .distantPast; lookThroughMac()
+    }
+    func forgetMacFolders() {
+        UserDefaults.standard.removeObject(forKey: "macFolders"); macTask?.cancel(); macLoading = false; openMacFolders(); macItems = []; macKeys = [:]; macUnread = []; tidySelection()
+    }
+    /// Again when the app comes to the front, at most every five minutes, or at once with `now`.
+    func lookThroughMac(now: Bool = false) {
+        guard !macFolders.isEmpty, !macLoading, now || Date().timeIntervalSince(macRead) > 300 else { return }
+        macLoading = true; macRead = Date()
+        let roots = macFolders, have = macKeys, first = macItems.isEmpty
+        macTask = Task.detached(priority: .userInitiated) { [weak self] in
+            await Library.mac(roots, have: have) { items, over, keys, unread in
+                guard let self, !Task.isCancelled else { return }
+                if over { self.macItems = items; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macLoading = false; self.tidySelection() }
+                else if first { self.macItems += items }
+            }
+        }
+    }
+    #endif
+    private func tidySelection() {
+        selected.removeAll { index[$0] == nil }; if let f = focus, index[f] == nil { focus = selected.first }
+    }
+
+    // MARK: Shared from another app
+
+    private var taking = false
+    private var takeAgain = false
+    /// Takes what the Share button left in the box. A video that is also in Photos is taken from there, so its old one can be removed.
+    func takeShared() async {
+        guard let box = Library.inbox else { return }
+        if taking { takeAgain = true; return }
+        taking = true; defer { taking = false }
+        Inbox.sweep(box)
+        repeat {
+            takeAgain = false
+            let entries = Inbox.waiting(box)
+            if entries.isEmpty { continue }
+            if photoAccess == .authorized || photoAccess == .limited { loadPhotos(); await loader?.value }
+            var ids: [String] = [], bad = 0
+            for e in entries {
+                if let b = e.bookmark {
+                    var stale = false
+                    if let u = try? URL(resolvingBookmarkData: b, bookmarkDataIsStale: &stale) {
+                        if let v = await Library.item(file: u) { if u.startAccessingSecurityScopedResource() { heldFolders.append(u) }; take(v); ids.append(v.id) } else { bad += 1 }
+                    } else { bad += 1 }
+                    try? FileManager.default.removeItem(at: e.folder)
+                } else if let f = e.file, let v = await Library.item(file: f) {
+                    if let t = Inbox.twin(bytes: v.facts.bytes, seconds: v.facts.seconds, in: photoItems.map { ($0.id, $0.facts.bytes, $0.facts.seconds) }) {
+                        ids.append(t); try? FileManager.default.removeItem(at: e.folder)
+                    } else if let kept = try? Inbox.keep(e, in: Library.shared), let k = await Library.item(file: kept) { take(k); ids.append(k.id) }
+                    else { message = "The shared video could not be taken over. It is tried again the next time the app opens."; }
+                } else { bad += 1; try? FileManager.default.removeItem(at: e.folder) }
+            }
+            if !ids.isEmpty { filter = .biggest; tab = 0 }
+            for id in ids {
+                guard let v = item(id) else { continue }
+                if v.special != nil { toggle(v) } else if !selected.contains(id) { selected.append(id); focus = id }
+            }
+            if bad > 0 { message = bad == 1 ? "One shared file could not be read as a video." : "\(bad) shared files could not be read as videos." }
+        } while takeAgain
+    }
+    private func take(_ v: VideoItem) { if !fileItems.contains(where: { $0.id == v.id }) { fileItems.append(v) } }
+    /// Shared videos that were not made smaller yet are still there after a restart.
+    func listCopies() async {
+        for u in Inbox.copies(Library.shared) { if let v = await Library.item(file: u) { take(v) } }
+    }
+    /// The cross on a shared video: only the app's own copy goes.
+    func dropCopy(_ v: VideoItem) {
+        guard case .file(_, let path) = v.place, v.place.isCopy else { return }
+        if jobs.contains(where: { j in [.waiting, .running].contains(j.state) && j.clips.contains { $0.place == v.place } }) { message = "This video is still in the queue."; return }
+        Inbox.dropCopy(path, in: Library.shared); fileItems.removeAll { $0.id == v.id }; tidySelection()
+    }
+
     func add(files urls: [URL]) async {
         var found: [URL] = []
         for u in urls {
@@ -311,7 +419,10 @@ final class AppModel {
     var stage: Int { asked.map(\.asked).min() ?? 0 }
     func answered(_ run: [Job], _ n: Int) {
         let ids = Set(run.map(\.id))
-        if n >= 2 { jobs.removeAll { ids.contains($0.id) } } else { jobs = jobs.map { j in var j = j; if ids.contains(j.id) { j.asked = max(j.asked, n) }; return j } }
+        if n >= 2 {
+            jobs.removeAll { ids.contains($0.id) }
+            for case .file(let b, let path) in Queue.spentCopies(run, left: jobs) { Inbox.dropCopy(path, in: Library.shared); let p = Place.file(bookmark: b, path: path); fileItems.removeAll { $0.place == p } }
+        } else { jobs = jobs.map { j in var j = j; if ids.contains(j.id) { j.asked = max(j.asked, n) }; return j } }
     }
     func removeOld(_ run: [Job], _ places: [Place]) async {
         let weights = Dictionary(places.map { ($0, Library.bytes($0)) }, uniquingKeysWith: { a, _ in a })
@@ -327,7 +438,7 @@ final class AppModel {
         let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
         let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes }
         count(Totals(bytes: max(0, old - new), videos: gone.count))
-        fileItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
+        fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
         if gone.count < places.count { message = "\(places.count - gone.count) could not be removed." }
         answered(run, 2)
     }

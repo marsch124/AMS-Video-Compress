@@ -11,16 +11,20 @@ struct VideosPane: View {
         @Bindable var app = app
         VStack(spacing: 6) {
             if app.totals.videos > 0 { Hero(symbol: "externaldrive.fill", big: "\(Words.size(app.totals.bytes)) saved", small: app.totals.videos == 1 ? "in 1 video so far" : "in \(app.totals.videos) videos so far") }
-            HStack(spacing: 6) {
-                Button { app.filter = .biggest } label: { SymbolLabel("Biggest", "chart.bar.fill") }.buttonStyle(Pill(colour: Look.violet, filled: app.filter == .biggest, wide: true)).accessibilityIdentifier("filter-biggest")
-                Button { app.filter = .oldAndBig } label: { SymbolLabel("Old and big", "calendar.badge.clock") }.buttonStyle(Pill(colour: Look.brown, filled: app.filter == .oldAndBig, wide: true)).accessibilityIdentifier("filter-old")
+            // They sort what is listed: with nothing listed they would do nothing.
+            if !app.all.isEmpty {
+                HStack(spacing: 6) {
+                    Button { app.filter = .biggest } label: { SymbolLabel("Biggest", "chart.bar.fill") }.buttonStyle(Pill(colour: Look.violet, filled: app.filter == .biggest, wide: true)).accessibilityIdentifier("filter-biggest")
+                    Button { app.filter = .oldAndBig } label: { SymbolLabel("Old and big", "calendar.badge.clock") }.buttonStyle(Pill(colour: Look.brown, filled: app.filter == .oldAndBig, wide: true)).accessibilityIdentifier("filter-old")
+                }
             }
-            if app.all.isEmpty || !(app.photoAccess == .authorized) { sources }
+            sources
             ScrollView {
                 LazyVStack(spacing: 5) {
                     if app.loading { HStack { ProgressView().controlSize(.small); Text("Reading your videos · \(app.photoItems.count)").font(.subheadline) }.padding(4) }
+                    if app.macLoading { HStack { ProgressView().controlSize(.small); Text(app.macItems.isEmpty ? "Looking through this Mac" : "Looking through this Mac · \(app.macItems.count)").font(.subheadline) }.padding(4) }
                     ForEach(app.shown) { v in VideoRow(v: v) }
-                    if app.shown.isEmpty, !app.all.isEmpty, !app.loading { Text("No video is older than a year and over 500 MB.").font(.subheadline).foregroundStyle(.secondary).padding() }
+                    if app.shown.isEmpty, !app.all.isEmpty, !app.loading, !app.macLoading { Text("No video is older than a year and over 500 MB.").font(.subheadline).foregroundStyle(.secondary).padding() }
                 }
             }.boxID("video-list")
         }
@@ -36,12 +40,15 @@ struct VideosPane: View {
             case .limited: Text("Only the videos you allowed are shown. Settings › Privacy › Photos shows them all.").font(.subheadline).card(8)
             default: EmptyView()
             }
-            if app.all.isEmpty, !app.loading {
-                Button { picking = true } label: { SymbolLabel("Add video files", "folder.fill") }.buttonStyle(Pill(colour: Look.brown, big: true, wide: true)).accessibilityIdentifier("add-files-big")
-                #if os(macOS)
-                Text("Or drop videos and folders on this window.").font(.subheadline).foregroundStyle(.secondary)
-                #endif
-            }
+            #if os(macOS)
+            if app.macFolders.isEmpty {
+                Button { app.chooseMacFolder() } label: { SymbolLabel("Show the videos on this Mac", "macbook") }.buttonStyle(Pill(colour: Look.brown, big: true, wide: true)).accessibilityIdentifier("allow-mac")
+                if app.macMissing > 0 { Text("The folder chosen before is not there now.").font(.subheadline).foregroundStyle(.secondary) }
+            } else if !app.macUnread.isEmpty {
+                Text("Not allowed to look into: \(app.macUnread.prefix(4).joined(separator: ", ")). System Settings › Privacy & Security › Files & Folders.").font(.subheadline).card(8)
+            } else if app.all.isEmpty, !app.macLoading, !app.loading { Text("No videos over 5 MB found.").font(.subheadline).foregroundStyle(.secondary).padding() }
+            if app.all.isEmpty { Text("Or drop videos and folders on this window.").font(.subheadline).foregroundStyle(.secondary) }
+            #endif
         }
     }
 }
@@ -51,18 +58,35 @@ struct VideoRow: View {
     @Environment(AppModel.self) private var app
     let v: VideoItem
     var body: some View {
+        HStack(spacing: 4) {
+            row
+            if v.place.isCopy { Button { app.dropCopy(v) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.plum) }.buttonStyle(.plain).accessibilityLabel("Take out of the list").help("Take out of the list").accessibilityIdentifier("drop-copy") }
+        }
+    }
+    /// Where it lives, then the day and the length.
+    private var facts: String {
+        var s: [String] = []
+        if v.place.isCopy { s.append("Shared") }
+        #if os(macOS)
+        if case .file(_, let p) = v.place, !v.place.isCopy { s.append(URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent) } else if case .photos = v.place { s.append("Photos") }
+        #endif
+        if let d = v.date { s.append(d.formatted(.dateTime.day().month(.abbreviated).year())) }
+        if v.facts.seconds > 0 { s.append(Words.time(v.facts.seconds)) }
+        return s.joined(separator: " · ")
+    }
+    private var row: some View {
         let on = app.selected.contains(v.id)
-        Button { app.toggle(v) } label: {
+        return Button { app.toggle(v) } label: {
             HStack(spacing: 8) {
                 Thumb(place: v.place, id: v.id)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(app.title(v)).font(.body.weight(.semibold)).lineLimit(1)
-                    Text([v.date?.formatted(.dateTime.day().month(.abbreviated).year()), Words.time(v.facts.seconds)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(facts).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 2)
                 if let s = v.special { Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
                 Text(Words.size(v.facts.bytes)).font(.callout.bold()).monospacedDigit().fixedSize()
-                if v.special == nil { Tick(on: on) } else { Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 25) }
+                if v.special == nil { Tick(on: on) } else { Image(systemName: v.special == Library.cloudWord ? "icloud.and.arrow.down" : "lock.fill").foregroundStyle(.secondary).frame(width: 25) }
             }.card(5).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("video-\(v.title)").accessibilityAddTraits(on ? .isSelected : [])
@@ -216,6 +240,7 @@ struct AfterRun: View {
                 if stage == 0 || places.isEmpty { ForEach(run) { DoneRow(j: $0) } } else { ForEach(places, id: \.self) { old($0) } }
             } }.frame(height: min(330, CGFloat(stage == 0 || places.isEmpty ? run.count : places.count) * 61)).scrollBounceBehavior(.basedOnSize)
             if done.isEmpty || (stage >= 1 && places.isEmpty) {
+                if run.flatMap(\.clips).contains(where: { $0.place.isCopy }) { Text("The old video stays in the app you shared it from.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                 Button { app.answered(run, 2) } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("after-close")
             } else if stage == 0 {
                 Text(done.count == 1 ? "Show the new video?" : "Show the new videos?").font(.title2.bold()).accessibilityIdentifier("question-show")

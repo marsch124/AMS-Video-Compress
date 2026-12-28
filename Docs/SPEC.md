@@ -1,13 +1,26 @@
-# AMS Video Compress: specification (0.1)
+# AMS Video Compress: specification (0.2, not released yet)
 
 ## 1. Purpose
 Make videos smaller without thinking about technical settings. Mac is the main device; the same app runs on iPad and iPhone.
 
 ## 2. Choosing videos
 - Sources: the Photos library (after permission) and video files or folders (Add videos / Files; on the Mac also dropped on the window or opened with the app).
+- Mac: "Show the videos on this Mac" opens the system's window at the home folder; one click allows it. Other folders and disks can be chosen, several at once; the choice is kept, and Settings changes or ends it. The app looks again when it comes to the front, at most every 5 minutes.
+  - Listed: mov, mp4, m4v, qt from 5 MB up. Left out: hidden files, the Library folder, libraries of Photos, iMovie, Final Cut and TV, apps, `node_modules`, and files that cannot be read as video. What was read once is remembered (`mac-facts.json`), so later looks are quick.
+  - A file that is only in the cloud is listed with a cloud sign and cannot be ticked. It is never fetched just to list it.
+  - Folders the system does not allow are named under the buttons.
+- Share › Compress (extension, all devices, up to 20 videos): see 2b.
 - Always biggest first. "Old and big" shows only videos over 1 year old and over 500 MB.
-- A row shows picture, name, date, length and weight. A Photos video is named by its place when it has one, otherwise by its date.
+- A row shows picture, name, date, length and weight; on the Mac also the folder, or Photos. The two sorting buttons are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
 - Slow motion, Cinematic and Spatial videos carry a lock and cannot be ticked: they would lose what makes them special.
+
+## 2b. Share
+- The extension only fills a folder that it and the app may open (app group, `Inbox`), under a hidden name first, so half a video is never seen. Parts left by a cut-off Share go after a day.
+- Mac, a file in Finder: it stays in place and only the right to open it is handed over, so its old one can go to the Trash later. Passing files and files inside a Photos library are always copied.
+- Everything else is a copy. If exactly one video in Photos has the same weight to the byte and the same length, the app uses that one and drops the copy.
+- Otherwise the app keeps the copy (`Shared`, not in the device backup), listed as "Shared", also after a restart, until all its new videos are made and the questions are answered. The cross takes it out. It is never offered for removal and never counts as saved: the old video stays in the other app.
+- New videos from shared copies go where new videos from files go.
+- iPhone and iPad: "Choose a size" opens the app. If the system does not allow it, the page says to open the app. Mac: the app comes to the front by itself.
 
 ## 3. Sizes
 - Best (up to 4K), iPad, iPhone (Full HD), Memory (small), Under a limit the user sets (each video, 500 MB at first).
@@ -51,4 +64,4 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 - Nothing is sent anywhere else, except asking Apple for place names.
 
 ## 10. Test switches
-`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; on the Mac `-quiet` and `-shot:<file>`.
+`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; `-inbox:<folder>` uses that folder as the Share box (kept copies in `<folder>-app`); on the Mac `-mac:<folder>` as the allowed folder, `-quiet` and `-shot:<file>`.

@@ -41,6 +41,17 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.schabbauer.AMSVideoCompress</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>amsvideocompress</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
@@ -49,10 +60,18 @@
 	<string>public.app-category.video</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Lists the videos on your desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Lists the videos in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Lists the videos in your Downloads folder.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Saves the smaller copies in Photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Shows your videos, saves the smaller copies, and removes old ones only when you say so.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Lists the videos on a disk you chose.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>

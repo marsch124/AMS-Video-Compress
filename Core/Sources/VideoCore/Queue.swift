@@ -4,6 +4,19 @@ import Foundation
 public enum Place: Codable, Sendable, Hashable {
     case photos(id: String)
     case file(bookmark: Data, path: String)
+
+    /// The same file is the same place, whatever its bookmark: a bookmark is made new each time a folder is read.
+    /// Otherwise an old video could be offered for removal while another job still needs it.
+    var key: String {
+        switch self {
+        case .photos(let id): "photo:" + id
+        case .file(_, let path): "file:" + (Inbox.copyKey(path) ?? path)
+        }
+    }
+    public static func == (a: Place, b: Place) -> Bool { a.key == b.key }
+    public func hash(into h: inout Hasher) { h.combine(key) }
+    /// A shared video the app holds only for the time it needs it.
+    public var isCopy: Bool { if case .file(_, let p) = self { Inbox.isCopy(p) } else { false } }
 }
 
 /// One piece of a job: a video, or the kept part of it.
@@ -78,10 +91,19 @@ public enum Queue {
     /// Old videos that may be removed: every copy made from them must be finished, in this run and in any other.
     public static func removable(_ run: [Job], all: [Job]) -> [Place] {
         var out: [Place] = []
-        for clip in run.flatMap(\.clips) where !out.contains(clip.place) {
+        for clip in run.flatMap(\.clips) where !out.contains(clip.place) && !clip.place.isCopy {
             let uses = { (j: Job) in j.clips.contains { $0.place == clip.place } }
             let users = all.filter(uses), mine = run.filter(uses)
             if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), users.allSatisfy({ [.done, .failed, .skipped].contains($0.state) }) { out.append(clip.place) }
+        }
+        return out
+    }
+    /// The app's own copies of shared videos that nobody needs any more: all made, and no job left with them.
+    public static func spentCopies(_ run: [Job], left: [Job]) -> [Place] {
+        var out: [Place] = []
+        for p in run.flatMap(\.clips).map(\.place) where p.isCopy && !out.contains(p) {
+            let uses = { (j: Job) in j.clips.contains { $0.place == p } }
+            if run.filter(uses).allSatisfy({ $0.state == .done && $0.made != nil }), !left.contains(where: uses) { out.append(p) }
         }
         return out
     }

@@ -71,4 +71,44 @@ final class RulesTests: XCTestCase {
         XCTAssertTrue(Queue.runToAsk([job(r, "a", .done), job(r, "b", .waiting)]).isEmpty)
         XCTAssertEqual(Queue.runToAsk(good).count, 2)
     }
+
+    // MARK: 0.2: the videos on this Mac, and Share
+
+    private func temp() throws -> URL { let d = FileManager.default.temporaryDirectory.appendingPathComponent("vc-" + UUID().uuidString); try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); addTeardownBlock { try? FileManager.default.removeItem(at: d) }; return d.resolvingSymlinksInPath() }
+    private func file(_ d: URL, _ p: String, _ n: Int) throws { let u = d.appendingPathComponent(p); try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true); try Data(count: n).write(to: u) }
+
+    func testWalkFindsVideosBiggestFirstAndLeavesLibrariesAlone() throws {
+        let d = try temp()
+        try file(d, "Movies/a.mov", 300); try file(d, "Desktop/x/b.MP4", 900); try file(d, "Desktop/small.mov", 10); try file(d, "Desktop/c.txt", 900)
+        try file(d, "Library/no.mov", 900); try file(d, "Pictures/P.photoslibrary/originals/no.mov", 900); try file(d, ".hidden/no.mov", 900); try file(d, "code/node_modules/no.mov", 900)
+        XCTAssertEqual(Walk.find(in: d, atLeast: 100).videos.map(\.url.lastPathComponent), ["b.MP4", "a.mov"])
+        XCTAssertEqual(Walk.find(in: d.appendingPathComponent("not there")).videos, [])
+    }
+    func testBoxGivesWhatWasShared() throws {
+        let d = try temp(), box = d.appendingPathComponent("Inbox"), shared = d.appendingPathComponent("AMSVideoCompress/Shared")
+        try file(d, "x.mov", 50); let x = d.appendingPathComponent("x.mov")
+        try Inbox.put(x, name: "Boat/day", mayMove: false, in: box); XCTAssertTrue(FileManager.default.fileExists(atPath: x.path))
+        try Inbox.put(bookmark: Data([1]), in: box)
+        XCTAssertThrowsError(try Inbox.put(d.appendingPathComponent("gone.mov"), name: "", mayMove: true, in: box))
+        let w = Inbox.waiting(box); XCTAssertEqual(w.count, 2)
+        let e = try XCTUnwrap(w.first { $0.file != nil }); XCTAssertEqual(e.file?.lastPathComponent, "Boat-day.mov"); XCTAssertEqual(w.first { $0.file == nil }?.bookmark, Data([1]))
+        let kept = try Inbox.keep(e, in: shared); XCTAssertTrue(Inbox.isCopy(kept.path)); XCTAssertEqual(Inbox.copies(shared).count, 1); XCTAssertEqual(Inbox.waiting(box).count, 1)
+        Inbox.dropCopy("/somewhere/AMSVideoCompress/Shared/../x.mov", in: shared); XCTAssertEqual(Inbox.copies(shared).count, 1)
+        Inbox.dropCopy(kept.path, in: shared); XCTAssertEqual(Inbox.copies(shared).count, 0)
+    }
+    func testSharedVideoIsFoundInPhotosOnlyWhenSure() {
+        let all = [(id: "a", bytes: Int64(100), seconds: 5.0), (id: "b", bytes: 200, seconds: 5), (id: "c", bytes: 200, seconds: 5), (id: "d", bytes: 300, seconds: 9)]
+        XCTAssertEqual(Inbox.twin(bytes: 100, seconds: 5.2, in: all), "a"); XCTAssertNil(Inbox.twin(bytes: 200, seconds: 5, in: all)); XCTAssertNil(Inbox.twin(bytes: 300, seconds: 5, in: all)); XCTAssertNil(Inbox.twin(bytes: 0, seconds: 5, in: [("z", 0, 5)]))
+        XCTAssertTrue(Inbox.mustCopy("/Users/x/Pictures/P.photoslibrary/originals/1.mov")); XCTAssertFalse(Inbox.mustCopy("/Users/x/Movies/1.mov"))
+    }
+    func testCopiesAreNeverOfferedForRemovalAndSamePathIsSamePlace() {
+        let copy = Place.file(bookmark: Data([1]), path: "/old/AMSVideoCompress/Shared/U/a.mov"), moved = Place.file(bookmark: Data([2]), path: "/new/AMSVideoCompress/Shared/U/a.mov")
+        XCTAssertEqual(copy, moved); XCTAssertEqual(Set([copy, moved]).count, 1); XCTAssertNotEqual(Place.file(bookmark: Data(), path: "/a"), .file(bookmark: Data(), path: "/b"))
+        func j(_ p: Place, _ s: JobState) -> Job { var j = Job(run: UUID(), clips: [Clip(id: "x", place: p)], name: "n", tags: [], choice: .memory, limitMB: 500, oldBytes: 9, planBytes: 1); j.state = s; if s == .done { j.made = .photos(id: "new") }; return j }
+        XCTAssertEqual(Queue.removable([j(copy, .done)], all: []), []); XCTAssertEqual(Queue.spentCopies([j(copy, .done)], left: []), [copy])
+        XCTAssertEqual(Queue.spentCopies([j(copy, .done)], left: [j(moved, .waiting)]), []); XCTAssertEqual(Queue.spentCopies([j(copy, .failed)], left: []), [])
+        // The same Mac file read twice has two bookmarks: still one place, so a waiting job protects it.
+        let a = Place.file(bookmark: Data([1]), path: "/m/a.mov"), b = Place.file(bookmark: Data([2]), path: "/m/a.mov")
+        XCTAssertEqual(Queue.removable([j(a, .done)], all: [j(a, .done), j(b, .waiting)]), [])
+    }
 }

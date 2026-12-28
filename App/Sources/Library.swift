@@ -68,9 +68,66 @@ enum Library {
         #if os(macOS)
         if let u = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale) { return u }
         #endif
-        return (try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)) ?? URL(fileURLWithPath: path)
+        if let u = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale) { return u }
+        // The system may have moved the app's folder since.
+        if let k = Inbox.copyKey(path) { return shared.appendingPathComponent(k) }
+        return URL(fileURLWithPath: path)
     }
-    static func isVideo(_ u: URL) -> Bool { ["mov", "mp4", "m4v", "qt"].contains(u.pathExtension.lowercased()) }
+    static func isVideo(_ u: URL) -> Bool { Walk.isVideo(u) }
+    static let support: URL = {
+        let base = LaunchArg.value("-inbox").map { URL(fileURLWithPath: $0 + "-app", isDirectory: true) } ?? URL.applicationSupportDirectory
+        let d = base.appendingPathComponent("AMSVideoCompress", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); return d
+    }()
+    /// Copies of shared videos, until they are made smaller. Not part of a device backup.
+    static let shared: URL = {
+        var d = support.appendingPathComponent("Shared", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        var v = URLResourceValues(); v.isExcludedFromBackup = true; try? d.setResourceValues(v); return d
+    }()
+    static var inbox: URL? { if let d = LaunchArg.value("-inbox") { return URL(fileURLWithPath: d, isDirectory: true) }; return AppModel.isDemo ? nil : Inbox.box() }
+    static func isCloudOnly(_ p: Place) -> Bool { if case .file(_, let path) = p { Walk.isCloudOnly(path) } else { false } }
+
+    // MARK: The videos on this Mac
+
+    /// What was read from a file once, so the next look through the Mac is quick.
+    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false }
+    static let knownFile = support.appendingPathComponent("mac-facts.json")
+
+    /// `have`: what is listed already, by key. Gives rows in portions, biggest first, and at the end the whole list.
+    static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String]) -> Void) async {
+        var known = (try? JSONDecoder().decode([String: Known].self, from: Data(contentsOf: knownFile))) ?? [:]
+        var found: [Walk.Found] = [], unread: [String] = [], paths = Set<String>()
+        for r in roots { let (v, u) = Walk.find(in: r, stop: { Task.isCancelled }); found += v.filter { paths.insert($0.url.path).inserted }; unread += u }
+        if Task.isCancelled { return }
+        found.sort { $0.bytes > $1.bytes }
+        var out: [VideoItem] = [], fresh: [VideoItem] = [], keys: [String: VideoItem] = [:], used: [String: Known] = [:], told = Date()
+        for f in found {
+            if Task.isCancelled { return }
+            var k = known[f.key]
+            if k == nil {
+                if f.cloudOnly { k = Known(date: f.made, special: cloudWord) }
+                else {
+                    let asset = AVURLAsset(url: f.url); var n = Known(date: f.made)
+                    if let x = try? await Compressor.facts(asset, bytes: f.bytes) {
+                        n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.special = await Compressor.special(asset)
+                        if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { n.date = d }
+                    } else { n.broken = true }
+                    k = n
+                }
+                known[f.key] = k
+            }
+            guard let k else { continue }; used[f.key] = k
+            if k.broken { continue }
+            let v = have[f.key] ?? VideoItem(id: "file:" + f.url.path, place: .file(bookmark: bookmark(f.url), path: f.url.path), title: f.url.deletingPathExtension().lastPathComponent, date: k.date,
+                                             facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound), special: k.special)
+            keys[f.key] = v; out.append(v); fresh.append(v)
+            if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], []) }
+        }
+        try? JSONEncoder().encode(used).write(to: knownFile, options: .atomic)
+        await portion(out, true, keys, unread)
+    }
+    static let cloudWord = "In the cloud"
 
     static func item(file url: URL) async -> VideoItem? {
         let held = url.startAccessingSecurityScopedResource()
@@ -263,7 +320,7 @@ enum Library {
         }
         let base = URL.moviesDirectory
         #else
-        let base = URL.documentsDirectory
+        let base = LaunchArg.value("-inbox").map { URL(fileURLWithPath: $0 + "-new", isDirectory: true) } ?? URL.documentsDirectory
         #endif
         return base.appendingPathComponent("AMS Video Compress", isDirectory: true)
     }
@@ -318,6 +375,7 @@ enum Thumbs {
     static func known(_ id: String) -> CGImage? { cache.object(forKey: id as NSString)?.i }
     static func get(_ place: Place, id: String, side: CGFloat = 400) async -> CGImage? {
         if let k = known(id) { return k }
+        if Library.isCloudOnly(place) { return nil }   // a small picture must not fetch the whole video
         var image: CGImage?
         if case .photos(let pid) = place {
             guard let a = Library.photo(pid) else { return nil }

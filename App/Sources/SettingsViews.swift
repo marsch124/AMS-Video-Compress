@@ -25,6 +25,8 @@ struct SettingsSheet: View {
         row("sparkles", Look.violet, "What’s new", nil, "settings-news") { page = .news }
         still("photo.on.rectangle", Look.green, "Videos from Photos", "New ones are saved in Photos")
         #if os(macOS)
+        row("macbook", Look.brown, "Videos on this Mac", app.macFolders.isEmpty ? "Not shown: choose a folder" : app.macFolders.map { $0.path == AppModel.home.path ? "Home folder" : $0.lastPathComponent }.joined(separator: ", "), "settings-mac") { app.chooseMacFolder() }
+        if !app.macFolders.isEmpty { Button { app.forgetMacFolders() } label: { SymbolLabel("Stop showing videos on this Mac", "eye.slash.fill") }.buttonStyle(Pill(colour: Look.brown, filled: false)).accessibilityIdentifier("settings-mac-off") }
         row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { picking = true }
         #else
         still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")

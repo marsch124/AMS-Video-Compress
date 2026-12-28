@@ -11,7 +11,7 @@ struct VideoCompressApp: App {
         WindowGroup {
             RootView().environment(app).tint(Look.act)
                 .preferredColorScheme(LaunchArg.value("-look") == "dark" ? .dark : LaunchArg.value("-look") == "light" ? .light : nil)
-                .onOpenURL { u in Task { await app.add(files: [u]) } }
+                .onOpenURL { u in Task { if u.isFileURL { await app.add(files: [u]) } else { await app.takeShared() } } }
                 #if os(macOS)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"]).frame(minWidth: 940, minHeight: 640)
                 #endif
@@ -83,8 +83,16 @@ struct RootView: View {
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
-        .task { app.loadPhotos(); app.go(); await demo() }
-        .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos() } }
+        .task { app.loadPhotos(); app.go(); look(); await demo(); await app.listCopies(); await app.takeShared() }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look(); Task { await app.takeShared() } }
+        #endif
+        .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
+    }
+    private func look() {
+        #if os(macOS)
+        app.lookThroughMac()
+        #endif
     }
 
     @ViewBuilder private var main: some View {
