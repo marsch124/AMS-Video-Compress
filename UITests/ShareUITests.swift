@@ -13,8 +13,10 @@ final class ShareUITests: XCTestCase {
         for w in ["Continue", "Not Now", "Continue"] { let b = photos.buttons[w]; if b.waitForExistence(timeout: 3) { b.tap() } }
         pic("photos")
         let video = photos.images.matching(NSPredicate(format: "label CONTAINS[c] 'Video'")).firstMatch
-        XCTAssertTrue(video.waitForExistence(timeout: 15), photos.debugDescription); video.tap()
-        let share = photos.buttons["Share"].firstMatch; XCTAssertTrue(share.waitForExistence(timeout: 10), photos.debugDescription); share.tap()
+        let share = photos.buttons["Share"].firstMatch
+        // Photos may come back with the video still open, its buttons hidden: a tap shows them.
+        if video.waitForExistence(timeout: 8) { video.tap() } else if !share.exists { photos.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertTrue(share.waitForExistence(timeout: 10), photos.debugDescription); share.tap()
         let ours = photos.cells["Compress"].firstMatch
         if !ours.waitForExistence(timeout: 10) { pic("sheet"); XCTFail(photos.debugDescription) }
         ours.tap()

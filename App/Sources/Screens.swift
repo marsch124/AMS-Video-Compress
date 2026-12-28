@@ -22,7 +22,7 @@ struct VideosPane: View {
             ScrollView {
                 LazyVStack(spacing: 5) {
                     if app.loading { HStack { ProgressView().controlSize(.small); Text("Reading your videos · \(app.photoItems.count)").font(.subheadline) }.padding(4) }
-                    if app.macLoading { HStack { ProgressView().controlSize(.small); Text(app.macItems.isEmpty ? "Looking through this Mac" : "Looking through this Mac · \(app.macItems.count)").font(.subheadline) }.padding(4) }
+                    if app.macLoading, app.macFirst { HStack { ProgressView().controlSize(.small); Text(app.macItems.isEmpty ? "Looking through this Mac" : "Looking through this Mac · \(app.macItems.count)").font(.subheadline) }.padding(4) }
                     ForEach(app.shown) { v in VideoRow(v: v) }
                     if app.shown.isEmpty, !app.all.isEmpty, !app.loading, !app.macLoading { Text("No video is older than a year and over 500 MB.").font(.subheadline).foregroundStyle(.secondary).padding() }
                 }
@@ -43,10 +43,12 @@ struct VideosPane: View {
             #if os(macOS)
             if app.macFolders.isEmpty {
                 Button { app.chooseMacFolder() } label: { SymbolLabel("Show the videos on this Mac", "macbook") }.buttonStyle(Pill(colour: Look.brown, big: true, wide: true)).accessibilityIdentifier("allow-mac")
-                if app.macMissing > 0 { Text("The folder chosen before is not there now.").font(.subheadline).foregroundStyle(.secondary) }
-            } else if !app.macUnread.isEmpty {
+            }
+            if !app.macMissing.isEmpty { Text("Not there now: \(app.macMissing.joined(separator: ", ")). Its videos are listed again when it is back.").font(.subheadline).card(8) }
+            if !app.macUnread.isEmpty {
                 Text("Not allowed to look into: \(app.macUnread.prefix(4).joined(separator: ", ")). System Settings › Privacy & Security › Files & Folders.").font(.subheadline).card(8)
-            } else if app.all.isEmpty, !app.macLoading, !app.loading { Text("No videos over 5 MB found.").font(.subheadline).foregroundStyle(.secondary).padding() }
+            } else if !app.macFolders.isEmpty, app.macMissing.isEmpty, app.all.isEmpty, !app.macLoading, !app.loading { Text("No videos over 5 MB found.").font(.subheadline).foregroundStyle(.secondary).padding() }
+            if app.macSilent > 0 { Text("\(app.macSilent) \(app.macSilent == 1 ? "video" : "videos") left out: the disk gave no answer. The app tries again later.").font(.subheadline).card(8) }
             if app.all.isEmpty { Text("Or drop videos and folders on this window.").font(.subheadline).foregroundStyle(.secondary) }
             #endif
         }

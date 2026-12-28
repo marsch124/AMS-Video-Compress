@@ -91,16 +91,17 @@ enum Library {
     // MARK: The videos on this Mac
 
     /// What was read from a file once, so the next look through the Mac is quick.
-    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false }
+    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data? }
     static let knownFile = support.appendingPathComponent("mac-facts.json")
 
     /// `have`: what is listed already, by key. Gives rows in portions, biggest first, and at the end the whole list.
-    static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String]) -> Void) async {
+    static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String], Int) -> Void) async {
         var known = (try? JSONDecoder().decode([String: Known].self, from: Data(contentsOf: knownFile))) ?? [:]
         var found: [Walk.Found] = [], unread: [String] = [], paths = Set<String>()
-        for r in roots { let (v, u) = Walk.find(in: r, stop: { Task.isCancelled }); found += v.filter { paths.insert($0.url.path).inserted }; unread += u }
+        for r in roots where (try? r.checkResourceIsReachable()) == true { let (v, u) = Walk.find(in: r, stop: { Task.isCancelled }); found += v.filter { paths.insert($0.url.path).inserted }; unread += u }
         if Task.isCancelled { return }
         found.sort { $0.bytes > $1.bytes }
+        var wrote = Date(), silent = 0, dead: [String: Int] = [:]
         var out: [VideoItem] = [], fresh: [VideoItem] = [], keys: [String: VideoItem] = [:], used: [String: Known] = [:], told = Date()
         for f in found {
             if Task.isCancelled { return }
@@ -108,24 +109,44 @@ enum Library {
             if k == nil {
                 if f.cloudOnly { k = Known(date: f.made, special: cloudWord) }
                 else {
-                    let asset = AVURLAsset(url: f.url); var n = Known(date: f.made)
-                    if let x = try? await Compressor.facts(asset, bytes: f.bytes) {
-                        n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.special = await Compressor.special(asset)
-                        if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { n.date = d }
-                    } else { n.broken = true }
-                    k = n
+                    // No answer in 20 seconds (a sleeping network disk): left out this time, asked again the next.
+                    // Three in a row from one folder: the rest of that folder is not asked now.
+                    let r = roots.first { f.url.path.hasPrefix($0.path) }?.path ?? ""
+                    if dead[r, default: 0] >= 3 { silent += 1; continue }
+                    guard let n = await within(20, { await read(f) }) else { silent += 1; dead[r, default: 0] += 1; continue }
+                    dead[r] = 0; k = n
                 }
                 known[f.key] = k
+                // A long first look is not lost when the app is closed in the middle.
+                if Date().timeIntervalSince(wrote) > 10 { wrote = Date(); try? JSONEncoder().encode(known).write(to: knownFile, options: .atomic) }
             }
-            guard let k else { continue }; used[f.key] = k
-            if k.broken { continue }
-            let v = have[f.key] ?? VideoItem(id: "file:" + f.url.path, place: .file(bookmark: bookmark(f.url), path: f.url.path), title: f.url.deletingPathExtension().lastPathComponent, date: k.date,
+            guard var k else { continue }
+            if k.broken { used[f.key] = k; continue }
+            if k.mark == nil { let m = bookmark(f.url); k.mark = m.isEmpty ? nil : m }
+            used[f.key] = k
+            let v = have[f.key] ?? VideoItem(id: "file:" + f.url.path, place: .file(bookmark: k.mark ?? Data(), path: f.url.path), title: f.url.deletingPathExtension().lastPathComponent, date: k.date,
                                              facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound), special: k.special)
             keys[f.key] = v; out.append(v); fresh.append(v)
-            if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], []) }
+            if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], [], 0) }
         }
         try? JSONEncoder().encode(used).write(to: knownFile, options: .atomic)
-        await portion(out, true, keys, unread)
+        await portion(out, true, keys, unread, silent)
+    }
+    private static func read(_ f: Walk.Found) async -> Known {
+        let asset = AVURLAsset(url: f.url); var n = Known(date: f.made)
+        guard let x = try? await Compressor.facts(asset, bytes: f.bytes) else { n.broken = true; return n }
+        n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.special = await Compressor.special(asset)
+        if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { n.date = d }
+        return n
+    }
+    /// nil when it takes longer; the work itself is left behind, never waited for.
+    private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+        let (s, c) = AsyncStream<T?>.makeStream()
+        let a = Task { c.yield(await work()); c.finish() }
+        let b = Task { try? await Task.sleep(for: .seconds(seconds)); if !Task.isCancelled { c.yield(nil); c.finish(); a.cancel() } }
+        defer { b.cancel() }
+        for await x in s { return x }
+        return nil
     }
     static let cloudWord = "In the cloud"
 

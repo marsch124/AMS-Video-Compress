@@ -25,8 +25,11 @@ struct SettingsSheet: View {
         row("sparkles", Look.violet, "What’s new", nil, "settings-news") { page = .news }
         still("photo.on.rectangle", Look.green, "Videos from Photos", "New ones are saved in Photos")
         #if os(macOS)
-        row("macbook", Look.brown, "Videos on this Mac", app.macFolders.isEmpty ? "Not shown: choose a folder" : app.macFolders.map { $0.path == AppModel.home.path ? "Home folder" : $0.lastPathComponent }.joined(separator: ", "), "settings-mac") { app.chooseMacFolder() }
-        if !app.macFolders.isEmpty { Button { app.forgetMacFolders() } label: { SymbolLabel("Stop showing videos on this Mac", "eye.slash.fill") }.buttonStyle(Pill(colour: Look.brown, filled: false)).accessibilityIdentifier("settings-mac-off") }
+        ForEach(app.macFolders, id: \.path) { f in
+            HStack { face("macbook", Look.brown, f.name, f.url == nil ? "Not there now" : "Its videos are listed"); Button { app.dropMacFolder(f) } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.plum) }.buttonStyle(.plain).accessibilityLabel("Take out of the list").help("Take out of the list").accessibilityIdentifier("mac-folder-off") }.card(7)
+        }
+        row("plus", Look.brown, app.macFolders.isEmpty ? "Show the videos on this Mac" : "Add a folder or disk", nil, "settings-mac") { app.chooseMacFolder() }
+        row("square.and.arrow.up", Look.plum, "Compress in the Share menu", "Switch it on once: Sharing, then Compress", "settings-share") { if let u = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services") { NSWorkspace.shared.open(u) } }
         row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { picking = true }
         #else
         still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")

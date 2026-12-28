@@ -100,6 +100,7 @@ final class RulesTests: XCTestCase {
         let all = [(id: "a", bytes: Int64(100), seconds: 5.0), (id: "b", bytes: 200, seconds: 5), (id: "c", bytes: 200, seconds: 5), (id: "d", bytes: 300, seconds: 9)]
         XCTAssertEqual(Inbox.twin(bytes: 100, seconds: 5.2, in: all), "a"); XCTAssertNil(Inbox.twin(bytes: 200, seconds: 5, in: all)); XCTAssertNil(Inbox.twin(bytes: 300, seconds: 5, in: all)); XCTAssertNil(Inbox.twin(bytes: 0, seconds: 5, in: [("z", 0, 5)]))
         XCTAssertTrue(Inbox.mustCopy("/Users/x/Pictures/P.photoslibrary/originals/1.mov")); XCTAssertFalse(Inbox.mustCopy("/Users/x/Movies/1.mov"))
+        let t = URL(fileURLWithPath: "/a/tmp"); XCTAssertTrue(Inbox.isPassing(URL(fileURLWithPath: "/a/tmp/x/1.mov"), temporary: t)); XCTAssertFalse(Inbox.isPassing(URL(fileURLWithPath: "/a/tmp2/1.mov"), temporary: t)); XCTAssertFalse(Inbox.isPassing(URL(fileURLWithPath: "/tmp/1.mov"), temporary: t))
     }
     func testCopiesAreNeverOfferedForRemovalAndSamePathIsSamePlace() {
         let copy = Place.file(bookmark: Data([1]), path: "/old/AMSVideoCompress/Shared/U/a.mov"), moved = Place.file(bookmark: Data([2]), path: "/new/AMSVideoCompress/Shared/U/a.mov")

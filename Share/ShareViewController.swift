@@ -19,10 +19,12 @@ final class ShareViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         h.finish = { [weak self] in self?.extensionContext?.completeRequest(returningItems: nil) }
-        h.open = {
+        h.open = { [weak self] in
             // <the app>/Contents/PlugIns/<this>.appex
             let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { running, _ in
+                Task { @MainActor in if running != nil { self?.h.finish() } else { self?.h.cannotOpen = true } }
+            }
         }
         let p = videos(extensionContext); Task { await h.run(p) }
     }
@@ -38,7 +40,6 @@ final class ShareViewController: UIViewController {
         let c = UIHostingController(rootView: ShareView(h: h)); addChild(c); view.addSubview(c.view); c.didMove(toParent: self)
         c.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([c.view.topAnchor.constraint(equalTo: view.topAnchor), c.view.bottomAnchor.constraint(equalTo: view.bottomAnchor), c.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), c.view.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
-        if let s = sheetPresentationController { s.detents = [.custom { _ in 190 }]; s.prefersGrabberVisible = true }
         isModalInPresentation = true
         h.finish = { [weak self] in self?.extensionContext?.completeRequest(returningItems: nil) }
         h.open = { [weak self] in self?.openApp() }

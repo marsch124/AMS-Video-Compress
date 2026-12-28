@@ -16,21 +16,21 @@ public enum Inbox {
         public let file: URL?, bookmark: Data?
     }
 
-    /// Takes a copy. `mayMove`: the file is a passing one made for us, so moving it is enough.
-    public static func put(_ url: URL, name: String, mayMove: Bool, in box: URL) throws {
+    /// Takes a copy. `mayMove`: the file is a passing one made for us, so moving it is enough. Gives the folder, to undo it.
+    @discardableResult public static func put(_ url: URL, name: String, mayMove: Bool, in box: URL) throws -> URL {
         try fill(box) { d in
             let to = d.appendingPathComponent(clean(name, url), isDirectory: false)
             if mayMove, (try? FileManager.default.moveItem(at: url, to: to)) != nil { return }
             try FileManager.default.copyItem(at: url, to: to)
         }
     }
-    public static func put(bookmark: Data, in box: URL) throws { try fill(box) { try bookmark.write(to: $0.appendingPathComponent(link)) } }
+    @discardableResult public static func put(bookmark: Data, in box: URL) throws -> URL { try fill(box) { try bookmark.write(to: $0.appendingPathComponent(link)) } }
 
     static let link = "link.bookmark"
-    private static func fill(_ box: URL, _ f: (URL) throws -> Void) throws {
+    private static func fill(_ box: URL, _ f: (URL) throws -> Void) throws -> URL {
         let id = UUID().uuidString, part = box.appendingPathComponent(".part-" + id, isDirectory: true)
         try FileManager.default.createDirectory(at: part, withIntermediateDirectories: true)
-        do { try f(part); try FileManager.default.moveItem(at: part, to: box.appendingPathComponent(id, isDirectory: true)) }
+        do { try f(part); let to = box.appendingPathComponent(id, isDirectory: true); try FileManager.default.moveItem(at: part, to: to); return to }
         catch { try? FileManager.default.removeItem(at: part); throw error }
     }
     static func clean(_ name: String, _ url: URL) -> String {
@@ -86,8 +86,11 @@ public enum Inbox {
     public static func mustCopy(_ path: String) -> Bool {
         ["/var/folders/", "/TemporaryItems/", "/tmp/", "/Caches/", "/Library/", ".photoslibrary/"].contains { path.contains($0) }
     }
-    /// Inside a Photos library nothing may ever be moved.
-    public static func isInLibrary(_ path: String) -> Bool { path.contains(".photoslibrary/") }
+    /// Only a file in our own temporary folder was made for us and may be moved. Any other may be the user's original.
+    public static func isPassing(_ url: URL, temporary: URL = FileManager.default.temporaryDirectory) -> Bool {
+        let t = temporary.resolvingSymlinksInPath().path
+        return url.resolvingSymlinksInPath().path.hasPrefix(t.hasSuffix("/") ? t : t + "/")
+    }
     /// The one video in Photos that is this shared file: same weight to the byte, same length. Two alike = not sure = nil.
     public static func twin(bytes: Int64, seconds: Double, in all: [(id: String, bytes: Int64, seconds: Double)]) -> String? {
         let l = all.filter { bytes > 0 && $0.bytes == bytes && abs($0.seconds - seconds) < 0.5 }

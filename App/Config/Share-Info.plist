@@ -27,7 +27,7 @@
 			<key>NSExtensionActivationRule</key>
 			<dict>
 				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
-				<integer>20</integer>
+				<integer>200</integer>
 			</dict>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>

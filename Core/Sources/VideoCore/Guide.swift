@@ -6,8 +6,8 @@ public enum Guide {
     public struct Part: Sendable, Identifiable, Equatable { public let title: String, symbol: String, hex: String, lines: [String]; public var id: String { title } }
     static func p(_ t: String, _ s: String, _ h: String, _ l: String...) -> Part { Part(title: t, symbol: s, hex: h, lines: l) }
     public static let parts: [Part] = [
-        p("Choose videos", "film.stack", "6D35D9", "Tick the videos you want smaller. Biggest puts the heaviest first; Old and big shows only those over a year old and over 500 MB.", "On the Mac, Show the videos on this Mac lists your home folder; Settings changes the folder.", "Add videos picks single files or folders; on the Mac you can also drop them on the window."),
-        p("Share", "square.and.arrow.up", "8A2F9B", "In Photos, Files, Finder or another app: Share, then Compress.", "The video waits in the app, already ticked. The old one stays where it was shared from, unless the app finds it in Photos or it is a file on the Mac."),
+        p("Choose videos", "film.stack", "6D35D9", "Tick the videos you want smaller. Biggest puts the heaviest first; Old and big shows only those over a year old and over 500 MB.", "On the Mac, Show the videos on this Mac lists your home folder; in Settings you add more folders or disks.", "Add videos picks single files or folders; on the Mac you can also drop them on the window."),
+        p("Share", "square.and.arrow.up", "8A2F9B", "In Photos, Files, Finder or another app: Share, then Compress. On the Mac, switch it on once in Settings of this app.", "The video waits in the app, already ticked. The old one stays where it was shared from, unless the app finds it in Photos or it is a file on the Mac."),
         p("Pick a size", "iphone", "1F8F36", "Best, iPad, iPhone, Memory, or Under a size you set.", "Tick two sizes to get two new videos.", "The figure on each size is about what the new videos will weigh."),
         p("Compare", "rectangle.split.2x1.fill", "0878B8", "A few seconds are really made in the chosen size, so you see the true result.", "Drag the white line, or look side by side; zoom to see details.", "Tap the strip of small pictures to compare another place in the video."),
         p("Cut and join", "scissors", "4F46D6", "In Compare, drag the ends of the strip to cut the start or the end away.", "Join makes one video out of all you ticked; drag them into order first."),
@@ -17,7 +17,7 @@ public enum Guide {
     ]
     public static let signs: [Part] = [
         p("Tick", "checkmark", "0878B8", "Chosen."), p("Lock", "lock.fill", "6B6980", "Left as it is: slow motion, Cinematic or Spatial."),
-        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle.fill", "8A2F9B", "Takes a video out of the queue, or a shared one out of the list. The old video stays."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
+        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle.fill", "8A2F9B", "Takes a video out of the queue, or a shared video or a folder out of the list. Nothing is removed from the disk."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
         p("Tick in a circle", "checkmark.circle.fill", "4F46D6", "The new video is made and saved."), p("Trash", "trash.fill", "8A2F9B", "Removes old videos, after asking."),
         p("Drive", "externaldrive.fill", "4F46D6", "Space saved, counted when an old video is removed."), p("Red words", "exclamationmark.triangle.fill", "C62828", "Something went wrong; the old video is untouched."),
     ]
@@ -29,11 +29,11 @@ public enum ChangeLog {
         Entry(version: "0.2", date: "Not released yet", new: [
             "Mac: Biggest and Old and big now list the videos on your Mac. Click Show the videos on this Mac once and allow your home folder, or choose another folder or disk.",
             "Each row on the Mac says where the video is: its folder, or Photos.",
-            "Share: choose Compress in the Share menu of Photos, Files, Finder and other apps. The videos wait in the app, already ticked.",
+            "Share: choose Compress in the Share menu of Photos, Files, Finder and other apps. The videos wait in the app, already ticked. On the Mac it must be switched on once: Settings, Compress in the Share menu.",
             "A shared video that is also in Photos is taken from there, so its old one can be removed as usual.",
-            "Settings on the Mac: choose the folder to look through, or stop showing the videos on this Mac.",
+            "Settings on the Mac: add more folders or disks to look through, or take one out.",
         ], changed: [
-            "Only one button adds files. Add video files did the same as Add videos and is gone.",
+            "Only one button adds files. Add video files did the same as Add videos and is gone; on iPhone, Files is now also called Add videos.",
             "Biggest and Old and big appear only when there are videos to sort.",
         ], fixed: [
             "An old video is never offered for removal while another waiting copy still needs it, even after its folder was read again.",

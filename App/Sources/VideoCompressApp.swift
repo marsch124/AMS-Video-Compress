@@ -19,7 +19,7 @@ struct VideoCompressApp: App {
         #if os(macOS)
         .defaultSize(width: 1180, height: 780)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("Add Videos…") { NotificationCenter.default.post(name: .pickFiles, object: nil) }.keyboardShortcut("o") }
+            CommandGroup(replacing: .newItem) { Button("Add Videos…") { NotificationCenter.default.post(name: .pickFiles, object: nil) }.keyboardShortcut("o").disabled(app.comparing != nil) }
             CommandGroup(replacing: .appSettings) { Button("Settings…") { app.sheet = .settings }.keyboardShortcut(",") }
         }
         #endif
@@ -85,6 +85,8 @@ struct RootView: View {
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
         .task { app.loadPhotos(); app.go(); look(); await demo(); await app.listCopies(); await app.takeShared() }
         #if os(macOS)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in app.disksChanged() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in app.disksChanged() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look(); Task { await app.takeShared() } }
         #endif
         .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
@@ -117,7 +119,7 @@ struct RootView: View {
         return TabView(selection: $app.tab) {
             Tab("Videos", systemImage: "film.stack", value: 0) {
                 VStack(spacing: 6) {
-                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Files", "folder.fill") }.buttonStyle(Pill(colour: Look.brown)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.act, in: Circle()) }.accessibilityLabel("Settings").accessibilityIdentifier("open-settings") }
+                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.act, in: Circle()) }.accessibilityLabel("Settings").accessibilityIdentifier("open-settings") }
                     VideosPane()
                     if !app.picked.isEmpty { Button { choosingSize = true } label: { SymbolLabel("Next · \(app.picked.count) \(app.picked.count == 1 ? "video" : "videos")", "arrow.right") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("next") }
                 }.padding(.horizontal, 8).padding(.bottom, 6).background(Look.page)

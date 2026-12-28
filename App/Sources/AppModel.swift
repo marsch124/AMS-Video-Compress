@@ -19,11 +19,16 @@ final class AppModel {
     /// Found in the folders of this Mac the user allowed (Mac only).
     var macItems: [VideoItem] = [] { didSet { relist() } }
     var macLoading = false
+    /// Later looks go on quietly behind the list.
+    private(set) var macFirst = true
     /// Folders below the allowed ones that the system did not let the app read.
     var macUnread: [String] = []
+    /// Videos on a disk that gave no answer: left out this time.
+    var macSilent = 0
     /// The allowed folders, open for as long as the app runs; and those that are not there now.
-    private(set) var macFolders: [URL] = []
-    private(set) var macMissing = 0
+    private(set) var macFolders: [MacFolder] = []
+    var macMissing: [String] { macFolders.filter { $0.url == nil }.map(\.name) }
+    struct MacFolder: Codable, Equatable { var name: String, path: String, mark: Data; var url: URL?; enum CodingKeys: CodingKey { case name, path, mark } }
     var loading = false
     var photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     var filter = Filter.biggest { didSet { relist() } }
@@ -131,40 +136,60 @@ final class AppModel {
     private var macKeys: [String: VideoItem] = [:]
     private var macTask: Task<Void, Never>?
     private var macRead = Date.distantPast
+    /// Removed while a look was under way: it must not come back with that look.
+    private var macGone = Set<String>()
     static var home: URL { getpwuid(getuid()).flatMap { $0.pointee.pw_dir }.map { URL(fileURLWithPath: String(cString: $0), isDirectory: true) } ?? .homeDirectory }
 
+    /// Opens the kept folders. One that is not there now (a disk not connected) stays in the list and is named.
     private func openMacFolders() {
-        for u in macFolders { u.stopAccessingSecurityScopedResource() }
-        macFolders = []; macMissing = 0
-        if AppModel.isDemo { if let d = LaunchArg.value("-mac") { macFolders = [URL(fileURLWithPath: d, isDirectory: true)] }; return }
-        for d in (UserDefaults.standard.array(forKey: "macFolders") as? [Data]) ?? [] {
-            var stale = false
-            if let u = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale), u.startAccessingSecurityScopedResource() { macFolders.append(u) } else { macMissing += 1 }
+        for f in macFolders { f.url?.stopAccessingSecurityScopedResource() }
+        if AppModel.isDemo { macFolders = (LaunchArg.value("-mac")?.split(separator: ";") ?? []).map { let u = URL(fileURLWithPath: String($0), isDirectory: true); return MacFolder(name: u.lastPathComponent, path: u.path, mark: Data(), url: AppModel.there(u) ? u : nil) }; return }
+        macFolders = ((UserDefaults.standard.data(forKey: "macFolders")).flatMap { try? JSONDecoder().decode([MacFolder].self, from: $0) } ?? []).map { f in
+            var f = f, stale = false
+            if let u = try? URL(resolvingBookmarkData: f.mark, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale), u.startAccessingSecurityScopedResource() {
+                if AppModel.there(u) { f.url = u } else { u.stopAccessingSecurityScopedResource() }
+            }
+            return f
         }
     }
-    /// One window of the system: the home folder is already chosen, one click is enough. Another folder or disk works too.
+    private static func there(_ u: URL) -> Bool { (try? u.checkResourceIsReachable()) == true }
+    private func keepMacFolders(_ l: [MacFolder]) {
+        if !AppModel.isDemo { UserDefaults.standard.set(try? JSONEncoder().encode(l), forKey: "macFolders") }
+        macTask?.cancel(); macLoading = false; macFirst = true; openMacFolders(); macRead = .distantPast
+    }
+    /// One window of the system: the home folder is already chosen, one click is enough. Another folder or disk is added to it.
     func chooseMacFolder() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = true
-        p.directoryURL = AppModel.home; p.prompt = "Show Videos"
-        p.message = "Click Show Videos to list every video in your home folder. Or choose another folder or disk first."
+        p.directoryURL = macFolders.isEmpty ? AppModel.home : URL(fileURLWithPath: "/Volumes"); p.prompt = "Show Videos"
+        p.message = macFolders.isEmpty ? "Click Show Videos to list every video in your home folder. Or choose another folder or disk first." : "Choose one more folder or disk to look through."
         guard p.runModal() == .OK, !p.urls.isEmpty else { return }
-        let new = p.urls.compactMap { try? $0.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) }
-        guard new.count == p.urls.count else { message = "The app was not allowed to remember that folder. Please choose it again."; return }
-        UserDefaults.standard.set(new, forKey: "macFolders"); openMacFolders(); macTask?.cancel(); macLoading = false; macItems = []; macRead = .distantPast; lookThroughMac()
+        let new = p.urls.compactMap { u in (try? u.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)).map { MacFolder(name: u.path == AppModel.home.path ? "Home folder" : u.lastPathComponent, path: u.path, mark: $0) } }
+        if new.count < p.urls.count { message = "The app was not allowed to remember that folder. Please choose it again." }
+        guard !new.isEmpty else { return }
+        keepMacFolders(macFolders.filter { f in !new.contains { $0.path == f.path } } + new); lookThroughMac()
     }
-    func forgetMacFolders() {
-        UserDefaults.standard.removeObject(forKey: "macFolders"); macTask?.cancel(); macLoading = false; openMacFolders(); macItems = []; macKeys = [:]; macUnread = []; tidySelection()
+    func dropMacFolder(_ f: MacFolder) {
+        keepMacFolders(macFolders.filter { $0.path != f.path })
+        macItems.removeAll { v in if case .file(_, let p) = v.place { !macFolders.contains { p.hasPrefix($0.path == "/" ? "/" : $0.path + "/") } } else { false } }
+        macUnread = []; tidySelection(); lookThroughMac()
     }
-    /// Again when the app comes to the front, at most every five minutes, or at once with `now`.
-    func lookThroughMac(now: Bool = false) {
-        guard !macFolders.isEmpty, !macLoading, now || Date().timeIntervalSince(macRead) > 300 else { return }
-        macLoading = true; macRead = Date()
-        let roots = macFolders, have = macKeys, first = macItems.isEmpty
+    /// A disk was connected or taken away. Only then are missing folders tried again: asking for a sleeping network disk could hold up the app.
+    func disksChanged() {
+        guard !macFolders.isEmpty else { return }
+        let before = macFolders.map { $0.url != nil }; openMacFolders()
+        if before != macFolders.map({ $0.url != nil }) { macTask?.cancel(); macLoading = false; macRead = .distantPast; macFirst = true; lookThroughMac() }
+    }
+    /// Again when the app comes to the front, at most every five minutes, or at once when a folder came or went.
+    func lookThroughMac() {
+        guard !macFolders.isEmpty, !macLoading else { return }
+        guard Date().timeIntervalSince(macRead) > 300 else { return }
+        macLoading = true; macRead = Date(); macGone = []
+        let roots = macFolders.compactMap(\.url), have = macKeys; if macItems.isEmpty { macFirst = true }
         macTask = Task.detached(priority: .userInitiated) { [weak self] in
-            await Library.mac(roots, have: have) { items, over, keys, unread in
+            await Library.mac(roots, have: have) { items, over, keys, unread, silent in
                 guard let self, !Task.isCancelled else { return }
-                if over { self.macItems = items; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macLoading = false; self.tidySelection() }
-                else if first { self.macItems += items }
+                if over { self.macItems = items.filter { !self.macGone.contains($0.id) }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
+                else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.macItems += new } }
             }
         }
     }
@@ -188,13 +213,13 @@ final class AppModel {
             let entries = Inbox.waiting(box)
             if entries.isEmpty { continue }
             if photoAccess == .authorized || photoAccess == .limited { loadPhotos(); await loader?.value }
-            var ids: [String] = [], bad = 0
+            var ids: [String] = [], bad = 0, shut = 0
             for e in entries {
                 if let b = e.bookmark {
                     var stale = false
                     if let u = try? URL(resolvingBookmarkData: b, bookmarkDataIsStale: &stale) {
-                        if let v = await Library.item(file: u) { if u.startAccessingSecurityScopedResource() { heldFolders.append(u) }; take(v); ids.append(v.id) } else { bad += 1 }
-                    } else { bad += 1 }
+                        if let v = await Library.item(file: u) { if u.startAccessingSecurityScopedResource() { heldFolders.append(u) }; take(v); ids.append(v.id) } else { shut += 1 }
+                    } else { shut += 1 }
                     try? FileManager.default.removeItem(at: e.folder)
                 } else if let f = e.file, let v = await Library.item(file: f) {
                     if let t = Inbox.twin(bytes: v.facts.bytes, seconds: v.facts.seconds, in: photoItems.map { ($0.id, $0.facts.bytes, $0.facts.seconds) }) {
@@ -208,7 +233,8 @@ final class AppModel {
                 guard let v = item(id) else { continue }
                 if v.special != nil { toggle(v) } else if !selected.contains(id) { selected.append(id); focus = id }
             }
-            if bad > 0 { message = bad == 1 ? "One shared file could not be read as a video." : "\(bad) shared files could not be read as videos." }
+            if shut > 0 { message = "\(shut == 1 ? "One shared video" : "\(shut) shared videos") could not be opened. Choose \(shut == 1 ? "it" : "them") with Add videos instead." }
+            if bad > 0 { message = [shut > 0 ? message : nil, bad == 1 ? "One shared file could not be read as a video." : "\(bad) shared files could not be read as videos."].compactMap { $0 }.joined(separator: " ") }
         } while takeAgain
     }
     private func take(_ v: VideoItem) { if !fileItems.contains(where: { $0.id == v.id }) { fileItems.append(v) } }
@@ -438,6 +464,9 @@ final class AppModel {
         let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
         let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes }
         count(Totals(bytes: max(0, old - new), videos: gone.count))
+        #if os(macOS)
+        macGone.formUnion(macItems.filter { gone.contains($0.place) }.map(\.id))
+        #endif
         fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
         if gone.count < places.count { message = "\(places.count - gone.count) could not be removed." }
         answered(run, 2)
