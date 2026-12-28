@@ -150,6 +150,7 @@ struct CompareView: View {
                     .buttonStyle(Pill(colour: Look.act, big: true)).disabled(!m.ready).keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("compare-play")
                 CutBar(m: m)
             }
+            if !wide { hint }
             foot
         }
         .padding(10).background(Look.page).boxID("compare-screen")
@@ -162,7 +163,7 @@ struct CompareView: View {
             Text(app.title(m.item)).font(.title3.bold()).lineLimit(1)
             Spacer(minLength: 4)
             Button { side = false } label: { SymbolLabel("Slide", "rectangle.righthalf.inset.filled") }.buttonStyle(Pill(colour: Look.act, filled: !side)).accessibilityIdentifier("compare-slide")
-            Button { side = true } label: { SymbolLabel("Side by side", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, filled: side)).accessibilityIdentifier("compare-side")
+            Button { side = true } label: { SymbolLabel(wide ? "Side by side" : "Both", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, filled: side)).accessibilityIdentifier("compare-side")
             Button { zoom = zoom >= 4 ? 1 : zoom * 2; if zoom == 1 { pan = .zero; panStart = .zero } } label: { SymbolLabel("\(Int(zoom * 100))%", "plus.magnifyingglass") }.buttonStyle(Pill(colour: Look.brown)).accessibilityLabel("Zoom \(Int(zoom * 100)) per cent").accessibilityIdentifier("compare-zoom")
         }
     }
@@ -237,9 +238,10 @@ struct CompareView: View {
     private var oldLabel: some View { label("Old · \(Words.size(kept.bytes))", .black.opacity(0.85), nil) }
     private var newLabel: some View { label("\(m.choice.word) · \(weight(m.choice))", m.choice.colour, m.choice.symbol) }
 
+    private var hint: some View { Heading(word: "Drag the ends to cut", symbol: "scissors", colour: Look.indigo) }
     private var foot: some View {
         HStack(spacing: 8) {
-            Heading(word: "Drag the ends to cut", symbol: "scissors", colour: Look.indigo).layoutPriority(-1)
+            if wide { hint } else { Spacer(minLength: 0) }
             if m.from > 0 || m.to < m.seconds { Button { m.from = 0; m.to = m.seconds } label: { SymbolLabel("Whole", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.indigo, filled: false)) }
             Button { app.comparing = nil } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false, big: true)).keyboardShortcut(.cancelAction).accessibilityIdentifier("compare-cancel")
             Button { use() } label: { SymbolLabel("Use \(m.choice.word)", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true)).keyboardShortcut(.defaultAction).accessibilityIdentifier("compare-use")

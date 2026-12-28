@@ -32,9 +32,20 @@ final class Quiet: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ n: Notification) { if LaunchArg.has("-quiet") { NSApp.setActivationPolicy(.accessory) } }
     func applicationDidFinishLaunching(_ n: Notification) {
         guard LaunchArg.has("-quiet") else { return }
+        if let p = LaunchArg.value("-shot") {
+            Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in MainActor.assumeIsolated { for w in NSApp.windows { w.alphaValue = 0; w.ignoresMouseEvents = true } } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.shoot(p); exit(0) }
+        }
         for d in [0.0, 0.2, 0.6, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { for w in NSApp.windows where w.sheetParent == nil { w.setFrame(NSRect(x: -9000, y: 200, width: 1180, height: 780), display: true) } } }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+    /// `-shot:<file>`: the app draws its own windows into pictures, fully see-through on the screen.
+    private func shoot(_ path: String) {
+        for (i, w) in NSApp.windows.filter({ $0.contentView != nil && $0.frame.width > 200 }).enumerated() {
+            guard let v = w.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+            v.cacheDisplay(in: v.bounds, to: r)
+            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(path)-\(i + 1).png"))
+        }
+    }
 }
 #endif
 

@@ -1,0 +1,6 @@
+First version.
+1. Tap "Show my videos from Photos" and allow all.
+2. Tick one short video, tap Next, then Compare: drag the white line.
+3. Tap Use, then Add to queue.
+4. When it is done: Show, then Keep old or Remove.
+5. Start a longer one, lock the iPhone, and look whether the progress shows on the Lock Screen.

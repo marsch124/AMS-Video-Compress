@@ -27,7 +27,7 @@ struct SettingsSheet: View {
         #if os(macOS)
         row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { picking = true }
         #else
-        still("folder.fill", Look.brown, "Video files", "New ones are saved in Files › On My iPhone › Compress")
+        still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")
         #endif
         row("ruler.fill", Look.plum, "Limit for “Under”", "\(app.limitMB) MB", "settings-limit") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .limit } }
         still("externaldrive.fill", Look.indigo, "Saved so far, all devices", "\(Words.size(app.totals.bytes)) in \(app.totals.videos) videos")

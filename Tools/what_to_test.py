@@ -7,7 +7,7 @@ Apple makes an EMPTY en-US note for each new build by itself, so the text is wri
 on that note (a POST is refused with 409). Usage: what_to_test.py <build> <text file>"""
 import json, subprocess, sys, time, os
 ASC = os.environ["ASC_PY"]   # the path of the App Store Connect helper script; kept outside this repository
-APP = os.environ.get("ASC_APP_ID", "6852366409")
+APP = os.environ["ASC_APP_ID"]   # the app's number in App Store Connect
 def asc(*a):
     out = subprocess.run(["python3", ASC, *a], capture_output=True, text=True).stdout
     i = out.find("{"); return (out.splitlines()[0] if out else "", json.loads(out[i:]) if i >= 0 else {})

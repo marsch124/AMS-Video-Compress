@@ -1,0 +1,5 @@
+First version.
+1. Click "Show my videos from Photos", or drop video files on the window.
+2. Tick a video and click Compare: drag the white line, try Side by side and the zoom.
+3. Drag the ends of the strip to cut. Click Use, then Add to queue.
+4. When it is done: Show, then Keep old or Remove.

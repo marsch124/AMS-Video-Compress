@@ -61,7 +61,7 @@ struct JoinSheet: View {
     @State private var frames: [String: CGRect] = [:]; @State private var dragged: String?; @State private var shift: CGFloat = 0; @State private var target: String?
     var body: some View {
         VStack(spacing: 7) {
-            SheetHead(title: "Join into one", save: "Add to queue", canSave: order.count > 1 && !app.sizes.isEmpty, cancel: { dismiss() }) { let n = name.trimmingCharacters(in: .whitespaces); dismiss(); app.addJoined(order, name: n.isEmpty ? "Joined" : n) }
+            SheetHead(title: "Join", save: "Add to queue", canSave: order.count > 1 && !app.sizes.isEmpty, cancel: { dismiss() }) { let n = name.trimmingCharacters(in: .whitespaces); dismiss(); app.addJoined(order, name: n.isEmpty ? "Joined" : n) }
             HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)) }.card(7)
             HStack { Heading(word: "\(order.count) videos · \(Words.time(order.reduce(0) { $0 + app.facts($1).seconds }))", symbol: "arrow.triangle.merge", colour: Look.plum); ForEach(SizeChoice.allCases.filter(app.sizes.contains)) { SizeTag(c: $0) } }
             ScrollView { VStack(spacing: 5) { ForEach(order) { v in
