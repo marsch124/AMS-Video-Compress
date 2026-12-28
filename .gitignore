@@ -1,0 +1,10 @@
+*.xcodeproj/
+build/
+.build/
+Core/.build/
+DerivedData/
+.DS_Store
+xcuserdata/
+*.mov
+*.mp4
+*.m4v

@@ -1,0 +1,253 @@
+import AVFoundation
+import VideoCore
+import VideoToolbox
+
+public enum EngineError: Error, Equatable {
+    case refused(Refusal), noPicture, stopped, interrupted, broken(String), notSmaller
+}
+
+/// A video (or its kept part) that is ready to be read.
+public struct Piece: @unchecked Sendable {
+    public let asset: AVAsset
+    public let range: CMTimeRange?
+    public init(asset: AVAsset, range: CMTimeRange? = nil) { self.asset = asset; self.range = range }
+    public init(asset: AVAsset, from: Double, to: Double?) async throws {
+        let whole = try await asset.load(.duration)
+        let end = min(to ?? whole.seconds, whole.seconds)
+        let start = max(0, min(from, end - 0.1))
+        let cut = start > 0.01 || end < whole.seconds - 0.01
+        self.init(asset: asset, range: cut ? CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 60000), end: CMTime(seconds: end, preferredTimescale: 60000)) : nil)
+    }
+}
+
+/// Pause, go on and stop, from any thread.
+public final class Handle: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var paused = false, stopped = false
+    public init() {}
+    public func pause() { lock.lock(); paused = true; lock.unlock() }
+    public func resume() { lock.lock(); paused = false; lock.broadcast(); lock.unlock() }
+    public func stop() { lock.lock(); stopped = true; paused = false; lock.broadcast(); lock.unlock() }
+    public var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    /// Holds the working thread while paused. False = stop.
+    func mayGoOn() -> Bool { lock.lock(); defer { lock.unlock() }; while paused && !stopped { lock.wait() }; return !stopped }
+}
+
+public enum Compressor {
+    /// The facts of a video from the video itself.
+    public static func facts(_ asset: AVAsset, bytes: Int64) async throws -> VideoFacts {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw EngineError.noPicture }
+        let (size, fps) = try await track.load(.naturalSize, .nominalFrameRate)
+        let seconds = try await asset.load(.duration).seconds
+        let sound = try await !asset.loadTracks(withMediaType: .audio).isEmpty
+        return VideoFacts(width: abs(size.width), height: abs(size.height), fps: Double(fps), seconds: seconds, bytes: bytes, hasSound: sound)
+    }
+
+    /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.
+    public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Int, oldBytes: Int64, out: URL, handle: Handle = Handle(),
+                            mustBeSmaller: Bool = true, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
+        guard let first = pieces.first else { throw EngineError.noPicture }
+        // Its own folder on the same disk: the system leaves helper files beside a video that was stopped.
+        let room = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: out, create: true)
+        let tmp = room.appendingPathComponent("new.mov")
+        defer { try? FileManager.default.removeItem(at: room) }
+        let joined = pieces.count > 1 ? try await join(pieces) : nil
+        let asset = joined?.0 ?? first.asset
+        let range = joined == nil ? first.range : nil
+        var f = try await facts(asset, bytes: oldBytes)
+        if let j = joined?.1 { f.width = j.renderSize.width; f.height = j.renderSize.height; f.fps = 1 / max(j.frameDuration.seconds, 1.0 / 240) }
+        if let range { f = VideoFacts(width: f.width, height: f.height, fps: f.fps, seconds: range.duration.seconds, bytes: oldBytes, hasSound: f.hasSound) }
+        var plan: Plan
+        switch Rules.plan(f, choice, limitMB: limitMB) {
+        case .success(let p): plan = p
+        case .failure(let e):
+            // A compare sample is made even when the copy would not be smaller.
+            if mustBeSmaller || e.why != .alreadySmall { throw EngineError.refused(e.why) }
+            var big = f; big.bytes = .max / 4
+            plan = try Rules.plan(big, choice, limitMB: limitMB).get()
+        }
+        var bytes: Int64 = 0
+        for go in 0..<4 {
+            try? FileManager.default.removeItem(at: tmp)
+            try await write(asset, video: joined?.1, range: range, plan: plan, metadataFrom: first.asset, to: tmp, handle: handle, seconds: f.seconds, progress: progress)
+            try await check(tmp, seconds: f.seconds, sound: f.hasSound)
+            // Not `resourceValues`: a URL remembers its first answer, and a second try would look like the first.
+            bytes = (try FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard choice == .under, bytes > Int64(limitMB) * 1_000_000 else { break }
+            if go == 3 { throw EngineError.refused(.limitTooLow) }
+            plan.videoRate = Int(Double(plan.videoRate) * Double(limitMB) * 1_000_000 / Double(bytes) * 0.93)
+        }
+        guard bytes > 0 else { throw EngineError.broken("The new video is empty.") }
+        if mustBeSmaller, Double(bytes) > Double(oldBytes) * 0.95 { throw EngineError.notSmaller }
+        try? FileManager.default.removeItem(at: out)
+        try FileManager.default.moveItem(at: tmp, to: out)
+        return bytes
+    }
+
+    // MARK: Reading and writing
+
+    private static func isHDR(_ d: CMFormatDescription?) -> Bool {
+        guard let d, let t = CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String else { return false }
+        return t == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String || t == kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String
+    }
+
+    private static func write(_ asset: AVAsset, video: AVVideoComposition?, range: CMTimeRange?, plan: Plan, metadataFrom: AVAsset, to url: URL,
+                              handle: Handle, seconds: Double, progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw EngineError.noPicture }
+        let sounds = try await asset.loadTracks(withMediaType: .audio)
+        let (turn, descriptions) = try await track.load(.preferredTransform, .formatDescriptions)
+        let description = descriptions.first
+        let hdr = video == nil ? isHDR(description) : false
+
+        let reader = try AVAssetReader(asset: asset)
+        if let range { reader.timeRange = range }
+        let pixels: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let pictureOut: AVAssetReaderOutput
+        if let video {
+            let o = AVAssetReaderVideoCompositionOutput(videoTracks: try await asset.loadTracks(withMediaType: .video), videoSettings: pixels)
+            o.videoComposition = video; pictureOut = o
+        } else { pictureOut = AVAssetReaderTrackOutput(track: track, outputSettings: pixels) }
+        pictureOut.alwaysCopiesSampleData = false
+        guard reader.canAdd(pictureOut) else { throw EngineError.broken("This video cannot be read.") }
+        reader.add(pictureOut)
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.metadata = try await metadataFrom.load(.metadata)
+        writer.shouldOptimizeForNetworkUse = true
+        var pressing: [String: Any] = [
+            AVVideoAverageBitRateKey: plan.videoRate,
+            AVVideoMaxKeyFrameIntervalDurationKey: 2,
+            AVVideoAllowFrameReorderingKey: true,
+            AVVideoProfileLevelKey: hdr ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String,
+        ]
+        if hdr { pressing[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto as String }
+        var settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: plan.width, AVVideoHeightKey: plan.height, AVVideoCompressionPropertiesKey: pressing,
+        ]
+        if video == nil, let d = description,
+           let p = CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries),
+           let t = CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_TransferFunction),
+           let m = CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) {
+            settings[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: p, AVVideoTransferFunctionKey: t, AVVideoYCbCrMatrixKey: m]
+        }
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw EngineError.broken("This device cannot make this kind of video.") }
+        let pictureIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        pictureIn.expectsMediaDataInRealTime = false
+        if video == nil { pictureIn.transform = turn }
+        writer.add(pictureIn)
+
+        var lines: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(pictureOut, pictureIn)]
+        if !sounds.isEmpty {
+            let o = AVAssetReaderAudioMixOutput(audioTracks: [sounds[0]], audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false])
+            let i = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: max(plan.soundRate, 128_000)])
+            i.expectsMediaDataInRealTime = false
+            guard reader.canAdd(o), writer.canAdd(i) else { throw EngineError.broken("The sound of this video cannot be read.") }
+            reader.add(o); writer.add(i); lines.append((o, i))
+        }
+
+        guard reader.startReading() else { throw plain(reader.error) }
+        guard writer.startWriting() else { reader.cancelReading(); throw plain(writer.error) }
+        let start = range?.start ?? .zero
+        writer.startSession(atSourceTime: start)
+
+        let work = Work(reader: reader, writer: writer, lines: lines)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let group = DispatchGroup()
+            for n in work.lines.indices {
+                group.enter()
+                let last = Last()
+                work.lines[n].1.requestMediaDataWhenReady(on: DispatchQueue(label: "video.line.\(n)", qos: .userInitiated)) {
+                    let (o, i) = work.lines[n]
+                    guard !last.over else { return }
+                    while i.isReadyForMoreMediaData {
+                        guard handle.mayGoOn(), work.writer.status == .writing, let b = o.copyNextSampleBuffer(), i.append(b) else {
+                            last.over = true; i.markAsFinished(); group.leave(); return
+                        }
+                        if n == 0 {
+                            let p = (CMSampleBufferGetPresentationTimeStamp(b) - start).seconds / max(seconds, 0.01)
+                            if p - last.told > 0.004 { last.told = p; progress(min(max(p, 0), 0.99)) }
+                        }
+                    }
+                }
+            }
+            group.notify(queue: .global()) { done.resume() }
+        }
+        if handle.isStopped { reader.cancelReading(); writer.cancelWriting(); throw EngineError.stopped }
+        if reader.status == .failed { writer.cancelWriting(); throw plain(reader.error) }
+        if writer.status == .failed { reader.cancelReading(); throw plain(writer.error) }
+        await work.writer.finishWriting()
+        guard work.writer.status == .completed else { throw plain(work.writer.error) }
+        progress(1)
+    }
+
+    private final class Work: @unchecked Sendable {
+        let reader: AVAssetReader, writer: AVAssetWriter, lines: [(AVAssetReaderOutput, AVAssetWriterInput)]
+        init(reader: AVAssetReader, writer: AVAssetWriter, lines: [(AVAssetReaderOutput, AVAssetWriterInput)]) { self.reader = reader; self.writer = writer; self.lines = lines }
+    }
+    private final class Last: @unchecked Sendable { var over = false; var told = -1.0 }
+
+    /// Leaving the app can take the video chip away: that is a break, not a fault of the video.
+    static func plain(_ e: Error?) -> EngineError {
+        guard let e = e as NSError? else { return .broken("The video could not be made.") }
+        // -11847 = interrupted, -11819 = the media service was restarted.
+        if e.domain == AVFoundationErrorDomain, [-11847, -11819].contains(e.code) { return .interrupted }
+        if e.domain == AVFoundationErrorDomain, e.code == AVError.diskFull.rawValue { return .broken("There is not enough free space.") }
+        return .broken(e.localizedDescription)
+    }
+
+    /// Read the new video back: it must be as long as the old one, with picture and sound, and its last part must open.
+    private static func check(_ url: URL, seconds: Double, sound: Bool) async throws {
+        let a = AVURLAsset(url: url)
+        let long = try await a.load(.duration).seconds
+        let pictures = try await a.loadTracks(withMediaType: .video), sounds = try await a.loadTracks(withMediaType: .audio)
+        guard !pictures.isEmpty, abs(long - seconds) < max(0.6, seconds * 0.01), !sound || !sounds.isEmpty else { throw EngineError.broken("The new video was not whole, so it was thrown away.") }
+        let g = AVAssetImageGenerator(asset: a); g.maximumSize = CGSize(width: 64, height: 64)
+        g.requestedTimeToleranceBefore = CMTime(seconds: 3, preferredTimescale: 600)
+        _ = try await g.image(at: CMTime(seconds: max(0, long - 0.3), preferredTimescale: 600))
+    }
+
+    // MARK: Joining
+
+    /// One after the other, each fitted into the frame of the biggest one.
+    static func join(_ pieces: [Piece]) async throws -> (AVAsset, AVVideoComposition) {
+        let all = AVMutableComposition()
+        guard let picture = all.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw EngineError.broken("The videos cannot be joined.") }
+        var soundTrack: AVMutableCompositionTrack?
+        struct Part { let at: CMTimeRange; let size: CGSize; let turn: CGAffineTransform }
+        var parts: [Part] = [], fps: Float = 30, at = CMTime.zero
+        for p in pieces {
+            guard let t = try await p.asset.loadTracks(withMediaType: .video).first else { throw EngineError.noPicture }
+            let (size, turn, rate, own) = try await t.load(.naturalSize, .preferredTransform, .nominalFrameRate, .timeRange)
+            let r = p.range.map { $0.intersection(own) } ?? own
+            try picture.insertTimeRange(r, of: t, at: at)
+            if let s = try await p.asset.loadTracks(withMediaType: .audio).first {
+                if soundTrack == nil { soundTrack = all.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) }
+                let sr = try await s.load(.timeRange).intersection(r)
+                if sr.duration > .zero { try soundTrack?.insertTimeRange(sr, of: s, at: at + (sr.start - r.start)) }
+            }
+            parts.append(Part(at: CMTimeRange(start: at, duration: r.duration), size: size, turn: turn))
+            fps = max(fps, min(rate, 60)); at = at + r.duration
+        }
+        func shown(_ p: Part) -> CGSize { let r = CGRect(origin: .zero, size: p.size).applying(p.turn); return CGSize(width: abs(r.width), height: abs(r.height)) }
+        let frame = parts.map(shown).max { $0.width * $0.height < $1.width * $1.height } ?? CGSize(width: 1920, height: 1080)
+        let v = AVMutableVideoComposition()
+        v.renderSize = CGSize(width: Rules.evenSide(frame.width), height: Rules.evenSide(frame.height))
+        v.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps.rounded()))
+        v.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2; v.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2; v.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        v.instructions = parts.map { p in
+            let s = shown(p), k = min(frame.width / s.width, frame.height / s.height)
+            let box = CGRect(origin: .zero, size: p.size).applying(p.turn)
+            let m = p.turn.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY)).concatenating(CGAffineTransform(scaleX: k, y: k))
+                .concatenating(CGAffineTransform(translationX: (frame.width - s.width * k) / 2, y: (frame.height - s.height * k) / 2))
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: picture)
+            layer.setTransform(m, at: p.at.start)
+            let i = AVMutableVideoCompositionInstruction()
+            i.timeRange = p.at; i.layerInstructions = [layer]
+            return i
+        }
+        return (all, v)
+    }
+}

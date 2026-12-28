@@ -1,0 +1,137 @@
+import Foundation
+
+/// The five choices. `under` keeps each video below a number of megabytes the user sets.
+public enum SizeChoice: String, Codable, CaseIterable, Sendable, Identifiable, Hashable {
+    case best, ipad, iphone, memory, under
+    public var id: String { rawValue }
+
+    /// The longest allowed short side of the picture (a 4K video is 2160).
+    var maxShortSide: Double {
+        switch self {
+        case .best: 2160
+        case .ipad: 1440
+        case .iphone: 1080
+        case .memory: 720
+        case .under: 2160
+        }
+    }
+    /// Bits per second for a full-size picture at 30 pictures a second (measured 28 Dec 2026: 116, 61, 38 and 15 MB a minute).
+    var fullRate: Double {
+        switch self {
+        case .best, .under: 15_000_000
+        case .ipad: 8_000_000
+        case .iphone: 5_000_000
+        case .memory: 2_000_000
+        }
+    }
+}
+
+/// What the rules need to know about a video.
+public struct VideoFacts: Codable, Sendable, Equatable {
+    public var width: Double
+    public var height: Double
+    public var fps: Double
+    public var seconds: Double
+    public var bytes: Int64
+    public var hasSound: Bool
+    public init(width: Double, height: Double, fps: Double, seconds: Double, bytes: Int64, hasSound: Bool = true) {
+        self.width = width; self.height = height; self.fps = fps; self.seconds = seconds; self.bytes = bytes; self.hasSound = hasSound
+    }
+    /// The size of the part that is kept when the ends are cut.
+    public func cut(to kept: Double) -> VideoFacts {
+        guard seconds > 0, kept > 0, kept < seconds else { return self }
+        var f = self
+        f.bytes = Int64(Double(bytes) * kept / seconds); f.seconds = kept
+        return f
+    }
+}
+
+public enum Refusal: String, Codable, Sendable, Equatable {
+    /// The copy would hardly be smaller: at least 10 % must be won.
+    case alreadySmall
+    /// The limit is too low for the length of the video: the picture would fall apart.
+    case limitTooLow
+    case unreadable
+}
+
+public struct Plan: Codable, Sendable, Equatable {
+    public var width: Int
+    public var height: Int
+    public var videoRate: Int
+    public var soundRate: Int
+    public var bytes: Int64
+}
+
+public enum Rules {
+    public static let soundRate = 160_000.0
+    /// The poorest picture that is still worth keeping: bits per second at 480 lines.
+    static let floorRate = 350_000.0
+
+    public static func plan(_ v: VideoFacts, _ choice: SizeChoice, limitMB: Int = 500) -> Result<Plan, PlanError> {
+        guard v.width > 0, v.height > 0, v.seconds > 0, v.bytes > 0, v.width.isFinite, v.height.isFinite, v.seconds.isFinite else { return .failure(PlanError(.unreadable)) }
+        let sound = v.hasSound ? soundRate : 0
+        var side = min(min(v.width, v.height), choice.maxShortSide)
+        var rate: Double
+        if choice == .under {
+            // 4 % is kept back, so the file really ends below the limit.
+            let limit = Double(max(limitMB, 1)) * 1_000_000 * 0.96
+            rate = limit * 8 / v.seconds - sound
+            guard rate >= floorRate else { return .failure(PlanError(.limitTooLow)) }
+            // The biggest picture the rate can carry.
+            let wanted: Double = rate >= 9_000_000 ? 2160 : rate >= 5_500_000 ? 1440 : rate >= 2_500_000 ? 1080 : rate >= 1_000_000 ? 720 : 480
+            side = min(side, wanted)
+            rate = min(rate, normalRate(v, side: side, full: SizeChoice.best.fullRate, fullSide: 2160))
+        } else {
+            rate = normalRate(v, side: side, full: choice.fullRate, fullSide: choice.maxShortSide)
+        }
+        let scale = side / min(v.width, v.height)
+        let bytes = Int64((rate + sound) * v.seconds / 8)
+        guard Double(bytes) <= Double(v.bytes) * 0.9 else { return .failure(PlanError(.alreadySmall)) }
+        return .success(Plan(width: even(v.width * scale), height: even(v.height * scale), videoRate: Int(rate), soundRate: Int(sound), bytes: bytes))
+    }
+
+    /// A smaller picture needs less (a little more than its share of points); more than 30 pictures a second need more.
+    static func normalRate(_ v: VideoFacts, side: Double, full: Double, fullSide: Double) -> Double {
+        let wide = max(v.width, v.height) / min(v.width, v.height)
+        let points = side * side * wide / (fullSide * fullSide * 16 / 9)
+        let speed = v.fps > 35 ? min(pow(v.fps / 30, 0.45), 1.9) : 1
+        return max(full * pow(points, 0.8) * speed, 250_000)
+    }
+    public static func evenSide(_ x: Double) -> Int { even(x) }
+    static func even(_ x: Double) -> Int { max(2, Int((x / 2).rounded()) * 2) }
+
+    /// "Old and big": older than a year and more than 500 MB.
+    public static func isOldAndBig(date: Date?, bytes: Int64, now: Date = Date()) -> Bool {
+        guard let date, let year = Calendar.current.date(byAdding: .year, value: -1, to: now) else { return false }
+        return date < year && bytes > 500_000_000
+    }
+}
+
+public struct PlanError: Error, Equatable, Sendable {
+    public let why: Refusal
+    public init(_ why: Refusal) { self.why = why }
+}
+
+public enum Words {
+    /// "2.4 GB", "495 MB", "0.4 MB": decimal, as Photos and the Finder count.
+    public static func size(_ bytes: Int64) -> String {
+        let mb = Double(max(bytes, 0)) / 1_000_000
+        if mb >= 99_950 { return String(format: "%.0f GB", mb / 1000) }
+        if mb >= 999.5 { return String(format: "%.1f GB", mb / 1000) }
+        if mb >= 9.95 || mb == 0 { return String(format: "%.0f MB", mb) }
+        return String(format: "%.1f MB", max(mb, 0.1))
+    }
+    public static func time(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
+        let s = Int(max(seconds, 0).rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+    /// A name that is safe as a file name on every device.
+    public static func fileName(_ wanted: String, fallback: String = "Video") -> String {
+        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)
+        var s = wanted.components(separatedBy: bad).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        while s.hasPrefix(".") { s.removeFirst() }
+        s = String(s.prefix(120)).trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? fallback : s
+    }
+}

@@ -1,0 +1,62 @@
+import AVFoundation
+import XCTest
+import VideoCore
+@testable import VideoEngine
+
+/// The real path: a small noisy clip with date and place is drawn, compressed, cut and joined, and read back.
+final class EngineTests: XCTestCase {
+    var dir: URL!
+    override func setUp() { dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+
+    func draw(_ name: String, w: Int = 1280, h: Int = 720, seconds: Int = 4) async throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        let wr = try AVAssetWriter(outputURL: url, fileType: .mov)
+        func item(_ id: AVMetadataIdentifier, _ v: String) -> AVMetadataItem { let m = AVMutableMetadataItem(); m.identifier = id; m.value = v as NSString; m.dataType = kCMMetadataBaseDataType_UTF8 as String; return m }
+        wr.metadata = [item(.quickTimeMetadataCreationDate, "2025-07-14T15:32:00+0200"), item(.quickTimeMetadataLocationISO6709, "+39.0968-120.0324/")]
+        let i = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 30_000_000]])
+        let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h])
+        wr.add(i); XCTAssertTrue(wr.startWriting()); wr.startSession(atSourceTime: .zero)
+        for n in 0..<(seconds * 30) {
+            while !i.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var b: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, a.pixelBufferPool!, &b)
+            CVPixelBufferLockBaseAddress(b!, []); arc4random_buf(CVPixelBufferGetBaseAddress(b!)!, CVPixelBufferGetBytesPerRow(b!) * h); CVPixelBufferUnlockBaseAddress(b!, [])
+            a.append(b!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 30))
+        }
+        i.markAsFinished(); await wr.finishWriting(); XCTAssertEqual(wr.status, .completed)
+        return url
+    }
+    func bytes(_ u: URL) -> Int64 { Int64(try! FileManager.default.attributesOfItem(atPath: u.path)[.size] as! Int) }
+
+    func testMakeKeepsDateAndPlaceAndIsSmaller() async throws {
+        let src = try await draw("a.mov"), out = dir.appendingPathComponent("new.mov")
+        let n = try await Compressor.make([Piece(asset: AVURLAsset(url: src))], choice: .memory, limitMB: 500, oldBytes: bytes(src), out: out) { _ in }
+        XCTAssertLessThan(n, bytes(src) / 2)
+        let meta = try await AVURLAsset(url: out).load(.metadata)
+        XCTAssertTrue(meta.contains { $0.identifier == .quickTimeMetadataLocationISO6709 })
+        XCTAssertTrue(meta.contains { $0.identifier == .quickTimeMetadataCreationDate })
+    }
+    func testCutAndJoin() async throws {
+        let a = try await draw("a.mov"), b = try await draw("b.mov", w: 720, h: 1280), out = dir.appendingPathComponent("j.mov")
+        let one = try await Piece(asset: AVURLAsset(url: a), from: 1, to: 3), two = Piece(asset: AVURLAsset(url: b))
+        _ = try await Compressor.make([one, two], choice: .memory, limitMB: 500, oldBytes: bytes(a) + bytes(b), out: out) { _ in }
+        let long = try await AVURLAsset(url: out).load(.duration).seconds
+        XCTAssertEqual(long, 6, accuracy: 0.2)
+    }
+    func testStopLeavesNothingBehind() async throws {
+        let a = try await draw("a.mov"), h = Handle(), out = dir.appendingPathComponent("s.mov"); h.stop()
+        do { _ = try await Compressor.make([Piece(asset: AVURLAsset(url: a))], choice: .memory, limitMB: 500, oldBytes: bytes(a), out: out, handle: h) { _ in }; XCTFail() } catch { XCTAssertEqual(error as? EngineError, .stopped) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["a.mov"])
+    }
+    func real(_ c: SizeChoice, _ mb: Int = 500) async throws {
+        guard let p = ProcessInfo.processInfo.environment["REAL_CLIP"] else { throw XCTSkip("no real clip") }
+        let src = URL(fileURLWithPath: p), t = Date(), out = dir.appendingPathComponent("r.mov")
+        let n = try await Compressor.make([Piece(asset: AVURLAsset(url: src))], choice: c, limitMB: mb, oldBytes: bytes(src), out: out) { _ in }
+        print("REAL", c, mb, Words.size(n), "in", Date().timeIntervalSince(t))
+        if c == .under { XCTAssertLessThanOrEqual(n, Int64(mb) * 1_000_000) }
+    }
+    func testRealUnder20() async throws { try await real(.under, 20) }
+    func testRealUnder5() async throws { try await real(.under, 5) }
+    func testRealMemory() async throws { try await real(.memory) }
+}
