@@ -27,6 +27,35 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.5", date: "28 Dec 2026", new: [
+            "Finding the videos worth making smaller: your 14 picks. All of it is on the Videos list; on iPhone the filters are behind the Filter button beside the search.",
+            "You could free: the card at the top adds up what the listed videos would free at the size the app recommends for each. With a search or a filter on it says “These could free” and counts only what is listed. What you saved so far stands beside it.",
+            "Each row says “frees 54 MB” in green under its weight: what that video would free at its recommended size.",
+            "Sort: Biggest (as before) or Most to gain, which puts the video that would free the most at the top.",
+            "Search by name: a field above the list. It finds the name you see, the file name, the folder on the Mac and the camera. Capitals and accents do not matter; with several words, all of them must fit.",
+            "Quick filters, each with its own colour: 4K, Long (5 minutes and more), Old format (H.264, MPEG-4, Motion JPEG: these get the most out of a new copy), Screen recordings, Twice. Several together narrow the list further. A filter that would show nothing is not offered.",
+            "Screen recordings on their own: Photos says which videos are screen recordings; a file counts when its name begins with “Screen Recording” (also the German and Swedish words) or with what iPhone gives a recorded screen.",
+            "Twice: the same video lying in two places, with the same weight to the byte and the same length. Each of them says “Twice: also in Backup” in plum, and the filter puts them next to each other. The app only shows them; it removes nothing.",
+            "By camera: a menu with every camera or phone your videos name, most videos first (iPhone 15 Pro, GoPro, DJI). Many videos from messengers name none.",
+            "By album: a menu with your Photos albums that hold videos. Choose one and “Tick all” ticks the whole album.",
+            "By year or trip: a menu with each year, and with trips the app finds by itself: two or more Photos videos made more than 75 km from where you film most often, not more than 3 days apart. A trip is named by its place and days; choosing it lists every video of those days.",
+            "Tick all: with a search or a filter on, a line says how many videos are listed and how heavy they are, with one button that ticks them all, and Untick all. At most 200 are ticked at once; with more, the button says “Tick the first 200”. It leaves out a video that has a smaller copy already, and the second of the same video twice; the button then says “Tick 4 of them”.",
+            "Show: All, Mac (Files on iPhone and iPad) or Photos, when you have videos from both.",
+            "Downloads and WhatsApp: two buttons that show what lies there and how heavy it is together, such as “Downloads · 2.1 GB”. WhatsApp counts files and folders with WhatsApp in the name and Photos albums called WhatsApp.",
+            "A smaller copy the app made is no longer listed as a video to make smaller. “Show 3 smaller copies” brings them back; they then say “A smaller copy from this app”.",
+            "An old video whose smaller copy exists says “Smaller copy made: iPhone” with the indigo tick, and no longer counts in “You could free”. The app knows it from its own note of what it made on this device, and it also finds a copy made on another device: a video of this app from the same moment, of the same length and lighter. When the copy is removed, the mark goes. A video that was only cut (a part of it kept) does not count as a copy of the whole, so its old video gets no mark.",
+            "Mac: “Not listed” opens a page that says what the look through this Mac leaves out and why, with figures: videos under 5 MB, kinds the Mac cannot read (AVI, MKV, WMV and the like), libraries of other apps, the Library folder, hidden folders, folders the system does not allow, disks that gave no answer or are not connected. It is also in Settings.",
+            "Mac: on that page, “Choose WhatsApp’s folder” opens the window at the folder where WhatsApp on the Mac keeps the videos of your chats. The Library folder is otherwise never looked through.",
+            "The app now reads the format and the camera of every Photos video that lies on the device, quietly, one after the other, and keeps what it read. A line shows how far it is. Before, a Photos video’s format was read only when its row was seen.",
+        ], changed: [
+            "The two buttons “Biggest” and “Old and big” above the list are gone. Biggest is under Sort; Old and big (over a year old and over 500 MB) is one of the filters and shows when a video fits it.",
+            "The card at the top showed only what you saved so far. Now it leads with what you could free.",
+            "Search, filters and sorting are back to “all videos, biggest first” each time the app starts. Clear does the same at once.",
+            "Mac: the camera and the app’s own line are read from each file once more after this update; the first look through the Mac takes longer one time.",
+            "The row of ticked videos above the sizes stays quick with many videos ticked.",
+        ], fixed: [
+            "A video’s place name, once asked for, is now used for every video made at the same spot, also before its row was seen.",
+        ]),
         Entry(version: "0.4", date: "28 Dec 2026", new: [
             "Four new sizes, from your picks. Keep everything: the picture stays as big as it is, with no visible loss, about 211 MB a minute for 4K. Action and drone: up to 4K with more data for fast movement, water and leaves, about 151 MB a minute.",
             "Light Full HD: Full HD at about 23 MB a minute, between iPhone (38) and Memory (15). Send: a small picture of 540 lines for Messages, WhatsApp and mail, about 9 MB a minute.",

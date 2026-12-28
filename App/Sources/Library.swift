@@ -15,8 +15,26 @@ struct VideoItem: Identifiable, Equatable {
     /// Why the app leaves it alone ("Slow motion"), or nil.
     var special: String?
     var coordinate: CLLocationCoordinate2D?
-    static func == (a: VideoItem, b: VideoItem) -> Bool { a.id == b.id && a.title == b.title && a.facts == b.facts && a.special == b.special }
+    /// The name of its file ("IMG_0042.MOV"), for the search and for telling what kind of video it is.
+    var fileName: String?
+    /// The camera that made it, when the video says so. Photos videos learn theirs later (AppModel.cameras).
+    var camera: String?
+    /// Made by this app: a smaller copy.
+    var ours = false
+    /// A recording of the screen.
+    var screen = false
+    static func == (a: VideoItem, b: VideoItem) -> Bool { a.id == b.id && a.title == b.title && a.facts == b.facts && a.special == b.special && a.fileName == b.fileName && a.camera == b.camera && a.ours == b.ours && a.screen == b.screen }
+    var isPhoto: Bool { if case .photos = place { true } else { false } }
+    var path: String? { if case .file(_, let p) = place { p } else { nil } }
 }
+
+/// An album in Photos that holds videos.
+struct Album: Identifiable, Equatable { let id: String, title: String, videos: Int }
+
+/// One new video this app made on this device, and the old ones it came from (0.5).
+/// `oldBytes`: the weight of each old one then, so another video that later lies at the same path is not taken for it.
+/// `newBytes`: the weight of the new file. `whole`: false for a cut video, which is no copy of the whole old one.
+struct Made: Codable, Equatable { var old: [String]; var new: Place; var word: String; var oldBytes: [Int64]? = nil; var newBytes: Int64? = nil; var whole: Bool? = nil }
 
 enum LibraryError: LocalizedError {
     case gone, cloud(String), folder, locked(String)
@@ -105,15 +123,27 @@ enum Library {
     // MARK: The videos on this Mac
 
     /// What was read from a file once, so the next look through the Mac is quick.
-    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data?; var codec: String? }
+    struct Known: Codable { var w = 0.0, h = 0.0, fps = 0.0, seconds = 0.0; var sound = true; var date: Date?; var special: String?; var broken = false; var mark: Data?; var codec: String?
+        /// 0.5: the camera, whether this app made it, and that both were asked for (v 2).
+        var camera: String?; var ours: Bool?; var v: Int? }
     /// Tests and pictures keep their own: a look through invented folders must not wipe what is known of the real ones.
     static let knownFile = support.appendingPathComponent(LaunchArg.has("-demo") ? "mac-facts-demo.json" : "mac-facts.json")
 
     /// `have`: what is listed already, by key. Gives rows in portions, biggest first, and at the end the whole list.
-    static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String], Int) -> Void) async {
+    static func mac(_ roots: [URL], have: [String: VideoItem], _ portion: @escaping @MainActor ([VideoItem], Bool, [String: VideoItem], [String], Int, Walk.Left) -> Void) async {
         var known = (try? JSONDecoder().decode([String: Known].self, from: Data(contentsOf: knownFile))) ?? [:]
-        var found: [Walk.Found] = [], unread: [String] = [], paths = Set<String>()
-        for r in roots where (try? r.checkResourceIsReachable()) == true { let (v, u) = Walk.find(in: r, stop: { Task.isCancelled }); found += v.filter { paths.insert($0.url.path).inserted }; unread += u }
+        var found: [Walk.Found] = [], unread: [String] = [], paths = Set<String>(), left = Walk.Left()
+        // A chosen folder inside another chosen one is looked through with the outer one, so nothing is counted twice.
+        // Not so when the outer look never goes there: the Library folder (WhatsApp's folder), hidden folders, the inside of apps.
+        let there = roots.filter { (try? $0.checkResourceIsReachable()) == true }
+        let inside: (URL) -> Bool = { r in there.contains { o in
+            let base = o.path.hasSuffix("/") ? o.path : o.path + "/"
+            guard o.path != r.path, r.path.hasPrefix(base) else { return false }
+            let parts = r.path.dropFirst(base.count).split(separator: "/")
+            return parts.first != "Library" && !parts.contains { $0.hasPrefix(".") || $0.contains(".app") || $0.hasSuffix("library") || $0 == "node_modules" }
+        } }
+        // Every chosen folder is looked through (a video is listed once); what an inner one left out is counted with the outer one.
+        for r in there { let (v, u, l) = Walk.find(in: r, stop: { Task.isCancelled }); found += v.filter { paths.insert($0.url.path).inserted }; if !inside(r) { unread += u; left = left + l } }
         if Task.isCancelled { return }
         found.sort { $0.bytes > $1.bytes }
         var wrote = Date(), silent = 0, dead: [String: Int] = [:]
@@ -122,7 +152,8 @@ enum Library {
             if Task.isCancelled { return }
             var k = known[f.key]
             // Remembered before the format was: read once more.
-            if let old = k, old.codec == nil, !old.broken, old.special == nil { k = nil }
+            // Likewise before the camera was (0.5).
+            if let old = k, old.codec == nil || (old.v ?? 0) < 2, !old.broken, old.special == nil { k = nil }
             if k == nil {
                 // `-cloud:<part of a name>` (tests and pictures only): that video is shown as if it were only in the cloud.
                 if f.cloudOnly || (LaunchArg.has("-demo") && LaunchArg.value("-cloud").map { f.url.lastPathComponent.contains($0) } == true && !Fetched.all.contains(f.url.path)) { k = Known(date: f.made, special: cloudWord) }
@@ -143,17 +174,19 @@ enum Library {
             if k.mark == nil { let m = bookmark(f.url); k.mark = m.isEmpty ? nil : m }
             used[f.key] = k
             let v = have[f.key] ?? VideoItem(id: "file:" + f.url.path, place: .file(bookmark: k.mark ?? Data(), path: f.url.path), title: f.url.deletingPathExtension().lastPathComponent, date: k.date,
-                                             facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound, codec: k.codec, wrap: Words.wrap(f.url.path)), special: k.special)
+                                             facts: VideoFacts(width: k.w, height: k.h, fps: k.fps, seconds: k.seconds, bytes: f.bytes, hasSound: k.sound, codec: k.codec, wrap: Words.wrap(f.url.path)), special: k.special,
+                                             fileName: f.url.lastPathComponent, camera: k.camera, ours: k.ours ?? false, screen: Find.isScreenRecording(f.url.lastPathComponent))
             keys[f.key] = v; out.append(v); fresh.append(v)
-            if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], [], 0) }
+            if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], [], 0, Walk.Left()) }
         }
         try? JSONEncoder().encode(used).write(to: knownFile, options: .atomic)
-        await portion(out, true, keys, unread, silent)
+        await portion(out, true, keys, unread, silent, left)
     }
     private static func read(_ f: Walk.Found) async -> Known {
         let asset = AVURLAsset(url: f.url); var n = Known(date: f.made)
         guard let x = try? await Compressor.facts(asset, bytes: f.bytes) else { n.broken = true; return n }
         n.w = x.width; n.h = x.height; n.fps = x.fps; n.seconds = x.seconds; n.sound = x.hasSound; n.codec = x.codec; n.special = await Compressor.special(asset)
+        n.camera = await Compressor.camera(asset); n.ours = await Compressor.isOurs(asset); n.v = 2
         if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { n.date = d }
         return n
     }
@@ -215,15 +248,18 @@ enum Library {
         guard let facts = try? await Compressor.facts(asset, bytes: Int64(size)) else { return nil }
         var date = v.creationDate
         if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { date = d }
-        return VideoItem(id: "file:" + url.path, place: .file(bookmark: bookmark(url), path: url.path), title: url.deletingPathExtension().lastPathComponent, date: date, facts: facts, special: await Compressor.special(asset))
+        return VideoItem(id: "file:" + url.path, place: .file(bookmark: bookmark(url), path: url.path), title: url.deletingPathExtension().lastPathComponent, date: date, facts: facts, special: await Compressor.special(asset),
+                         fileName: url.lastPathComponent, camera: await Compressor.camera(asset), ours: await Compressor.isOurs(asset), screen: Find.isScreenRecording(url.lastPathComponent))
     }
 
     // MARK: Photos
 
     /// Every video in Photos. The weights are read one by one, so new rows come in portions, and at the end the whole list.
     static func photos(_ portion: @escaping @MainActor ([VideoItem], Bool) -> Void) async {
-        let known = (UserDefaults.standard.dictionary(forKey: "weights") as? [String: Int]) ?? [:], knownWraps = (UserDefaults.standard.dictionary(forKey: "wraps") as? [String: String]) ?? [:]
-        var wraps: [String: String] = [:]
+        // 0.5 keeps the whole file name, not only its kind: for the search, screen recordings and this app's own videos.
+        let known = (UserDefaults.standard.dictionary(forKey: "weights") as? [String: Int]) ?? [:], knownNames = (UserDefaults.standard.dictionary(forKey: "names") as? [String: String]) ?? [:]
+        var names: [String: String] = [:]
+        let sizeWords = SizeChoice.allCases.map(\.word)
         let o = PHFetchOptions(); o.sortDescriptors = [NSSortDescriptor(key: "duration", ascending: false)]
         let all = PHAsset.fetchAssets(with: .video, options: o)
         var out: [VideoItem] = [], fresh: [VideoItem] = [], weights: [String: Int] = [:], learned = known
@@ -231,19 +267,23 @@ enum Library {
             if Task.isCancelled { return }
             let a = all.object(at: i)
             let key = a.localIdentifier + "·\(Int(a.modificationDate?.timeIntervalSince1970 ?? 0))"
-            var bytes = known[key] ?? 0, wrap = knownWraps[key]
-            if bytes == 0 || wrap == nil { let r = resource(a); bytes = bytes > 0 ? bytes : weight(r); wrap = r.flatMap { Words.wrap($0.originalFilename) } }
-            if let wrap { wraps[key] = wrap }
+            var bytes = known[key] ?? 0, name = knownNames[key]
+            if bytes == 0 || name == nil { let r = resource(a); bytes = bytes > 0 ? bytes : weight(r); name = r?.originalFilename }
+            if let name { names[key] = name }
+            let wrap = name.flatMap(Words.wrap)
             if bytes > 0 { weights[key] = bytes; learned[key] = bytes }
             let day = a.creationDate?.formatted(.dateTime.day().month(.abbreviated).year()) ?? "Video"
             let v = VideoItem(id: "photo:" + a.localIdentifier, place: .photos(id: a.localIdentifier), title: day, date: a.creationDate,
                                  facts: VideoFacts(width: Double(a.pixelWidth), height: Double(a.pixelHeight), fps: 30, seconds: a.duration, bytes: Int64(bytes), wrap: wrap),
-                                 special: special(a), coordinate: a.location?.coordinate)
+                                 special: special(a), coordinate: a.location?.coordinate, fileName: name,
+                                 // This app saves its videos as "<name> <size word>.mov"; a camera writes ".MOV".
+                                 ours: name.map { $0.hasSuffix(".mov") && Find.endsInSizeWord($0, words: sizeWords, numbered: false) } ?? false,
+                                 screen: a.mediaSubtypes.contains(.videoScreenRecording) || name.map(Find.isScreenRecording) == true)
             out.append(v); fresh.append(v)
             if i % 500 == 499 { let now = fresh; fresh = []; await portion(now, false) }
-            if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights"); UserDefaults.standard.set(knownWraps.merging(wraps) { $1 }, forKey: "wraps") }
+            if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights"); UserDefaults.standard.set(knownNames.merging(names) { $1 }, forKey: "names") }
         }
-        UserDefaults.standard.set(weights, forKey: "weights"); UserDefaults.standard.set(wraps, forKey: "wraps")
+        UserDefaults.standard.set(weights, forKey: "weights"); UserDefaults.standard.set(names, forKey: "names"); UserDefaults.standard.removeObject(forKey: "wraps")
         let now = out; await portion(now, true)
     }
     static func special(_ a: PHAsset) -> String? {
@@ -260,13 +300,52 @@ enum Library {
     static func weight(_ r: PHAssetResource?) -> Int { (r?.value(forKey: "fileSize") as? NSNumber)?.intValue ?? 0 }
     static func weight(_ a: PHAsset) -> Int { weight(resource(a)) }
     /// How a Photos video is packed and how many pictures a second it has, read only when it lies on this device: never fetched for this.
-    static func format(photo id: String) async -> (codec: String?, fps: Double?) {
-        guard let a = photo(id) else { return (nil, nil) }
+    static func format(photo id: String) async -> (codec: String?, fps: Double?, camera: String?, ours: Bool?) {
+        guard let a = photo(id) else { return (nil, nil, nil, nil) }
         let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current; o.deliveryMode = .highQualityFormat   // the real one, never a small stand-in
         let v: OpenVideo? = await withCheckedContinuation { c in PHImageManager.default().requestAVAsset(forVideo: a, options: o) { x, _, _ in c.resume(returning: x.map { OpenVideo(asset: $0, url: nil) }) } }
-        guard let v else { return (nil, nil) }
+        guard let v else { return (nil, nil, nil, nil) }
         let rate = try? await v.asset.loadTracks(withMediaType: .video).first?.load(.nominalFrameRate)
-        return (await Compressor.codec(v.asset), rate.flatMap { $0 > 0 ? Double($0) : nil })
+        let codec = await Compressor.codec(v.asset)
+        // The app's own line in the video settles whether it is one of its copies; the name alone can mislead ("Northern Light.mov").
+        return (codec, rate.flatMap { $0 > 0 ? Double($0) : nil }, await Compressor.camera(v.asset), codec == nil ? nil : await Compressor.isOurs(v.asset))
+    }
+
+    // MARK: Albums (0.5)
+
+    /// Your own albums that hold at least one video, by name.
+    static func albums() -> [Album] {
+        var out: [Album] = []
+        let o = PHFetchOptions(); o.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
+            let n = PHAsset.fetchAssets(in: c, options: o).count
+            if n > 0 { out.append(Album(id: c.localIdentifier, title: c.localizedTitle ?? "Album", videos: n)) }
+        }
+        return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+    /// The videos of one album, as ids of the list.
+    static func albumVideos(_ id: String) -> Set<String> {
+        guard let c = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else { return [] }
+        let o = PHFetchOptions(); o.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        var out = Set<String>()
+        PHAsset.fetchAssets(in: c, options: o).enumerateObjects { a, _, _ in out.insert("photo:" + a.localIdentifier) }
+        return out
+    }
+
+    // MARK: What this app made (0.5)
+
+    static let madeFile = support.appendingPathComponent(LaunchArg.has("-demo") ? "made-demo.json" : "made.json")
+    static func madeList() -> [Made] { (try? JSONDecoder().decode([Made].self, from: Data(contentsOf: madeFile))) ?? [] }
+    static func keep(made l: [Made]) { try? JSONEncoder().encode(Array(l.suffix(5000))).write(to: madeFile, options: .atomic) }
+    /// The new videos of the list that are still where they were saved, by key. One question to Photos for all of them.
+    static func stillThere(_ l: [Made]) -> Set<String> {
+        var out = Set<String>()
+        let ids = l.compactMap { if case .photos(let id) = $0.new { id } else { nil } }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if !ids.isEmpty, status == .authorized || status == .limited { PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in out.insert("photo:" + a.localIdentifier) } }
+        // A file counts only with the weight it was saved with: another video may lie under that name by now.
+        for m in l { if case .file = m.new, let n = m.newBytes, n > 0, exists(m.new), bytes(m.new) == n { out.insert(m.new.key) } }
+        return out
     }
     static func photo(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
 

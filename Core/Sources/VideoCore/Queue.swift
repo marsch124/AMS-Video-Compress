@@ -7,7 +7,7 @@ public enum Place: Codable, Sendable, Hashable {
 
     /// The same file is the same place, whatever its bookmark: a bookmark is made new each time a folder is read.
     /// Otherwise an old video could be offered for removal while another job still needs it.
-    var key: String {
+    public var key: String {
         switch self {
         case .photos(let id): "photo:" + id
         case .file(_, let path): "file:" + (Inbox.copyKey(path) ?? path)

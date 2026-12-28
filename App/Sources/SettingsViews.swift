@@ -31,6 +31,7 @@ struct SettingsSheet: View {
         row("plus", Look.brown, app.macFolders.isEmpty ? "Show the videos on this Mac" : "Add a folder or disk", nil, "settings-mac") { app.chooseMacFolder() }
         row("square.and.arrow.up", Look.plum, "Compress in the Share menu", "Switch it on once: Sharing, then Compress", "settings-share") { if let u = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services") { NSWorkspace.shared.open(u) } }
         row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { picking = true }
+        if !app.macFolders.isEmpty { row("eye.slash.fill", Look.slate, "Not listed, and why", "What the look through this Mac leaves out", "settings-left") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .leftOut } } }
         #else
         still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")
         #endif

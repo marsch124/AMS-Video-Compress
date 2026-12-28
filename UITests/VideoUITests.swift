@@ -37,6 +37,28 @@ final class VideoUITests: XCTestCase {
         // An earlier run may have left "Boat trip Memory" in the folder: then the name gets a number ("Boat trip 2 Memory").
         see(a.staticTexts["question-show"]); see(a.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Boat trip' AND label ENDSWITH 'Memory'")).firstMatch)
     }
+    /// 0.5: the search narrows the list, one button ticks what is listed, Clear brings everything back, and a sorting is chosen.
+    func testSearchTickAllAndFilters() {
+        let a = start(["-none"])
+        let rows = a.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-'"))
+        see(rows.firstMatch, 30)
+        let word = String(rows.firstMatch.identifier.dropFirst(6).split(separator: " ").first ?? "")
+        let f = a.textFields["search"]; see(f); f.tap(); f.typeText("zqzq")
+        see(a.buttons["find-clear-empty"]); a.buttons["find-clear-empty"].tap()
+        see(rows.firstMatch)
+        f.tap(); f.typeText(word)
+        see(a.staticTexts["found"]); a.buttons["tick-all"].tap()
+        see(a.buttons["untick-all"]); XCTAssertTrue(rows.firstMatch.isSelected)
+        a.buttons["untick-all"].tap(); see(a.buttons["tick-all"]); XCTAssertFalse(rows.firstMatch.isSelected)
+        a.buttons["search-clear"].tap()
+        // On iPhone the filters are on their own page.
+        let page = a.buttons["open-filters"].exists
+        if page { a.buttons["open-filters"].tap() }
+        see(a.buttons["find-gain"]); a.buttons["find-gain"].tap()
+        XCTAssertTrue(a.buttons["find-gain"].isSelected)
+        if page { a.buttons["filters-done"].tap() }
+        see(rows.firstMatch)
+    }
     func testCompareChangesTheSize() {
         let a = start(["-open:size", "-sizes:iphone"])
         see(a.buttons["tool-compare"]); a.buttons["tool-compare"].tap()

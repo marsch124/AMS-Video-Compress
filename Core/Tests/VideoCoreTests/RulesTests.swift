@@ -208,4 +208,75 @@ final class RulesTests: XCTestCase {
         let a = Place.file(bookmark: Data([1]), path: "/m/a.mov"), b = Place.file(bookmark: Data([2]), path: "/m/a.mov")
         XCTAssertEqual(Queue.removable([j(a, .done)], all: [j(a, .done), j(b, .waiting)]), [])
     }
+
+    // MARK: 0.5: finding
+
+    func testQuickFilters() {
+        XCTAssertTrue(Find.is4K(lake)); XCTAssertTrue(Find.is4K(VideoFacts(width: 2160, height: 3840, fps: 30, seconds: 9, bytes: 9))); XCTAssertFalse(Find.is4K(VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 9, bytes: 9)))
+        XCTAssertFalse(Find.isLong(lake)); XCTAssertTrue(Find.isLong(VideoFacts(width: 1, height: 1, fps: 30, seconds: 300, bytes: 9)))
+        XCTAssertTrue(Find.isOldFormat("H.264")); XCTAssertFalse(Find.isOldFormat("HEVC")); XCTAssertFalse(Find.isOldFormat("ProRes")); XCTAssertFalse(Find.isOldFormat(nil))
+        XCTAssertTrue(Find.isScreenRecording("Screen Recording 2026-12-28 at 10.00.00.mov")); XCTAssertTrue(Find.isScreenRecording("ScreenRecording_12-28-2026 10-00-00_1.MP4")); XCTAssertTrue(Find.isScreenRecording("RPReplay_Final1700000000.mp4"))
+        XCTAssertTrue(Find.isScreenRecording("Skärminspelning 2026-12-28.mov")); XCTAssertFalse(Find.isScreenRecording("IMG_0042.MOV")); XCTAssertFalse(Find.isScreenRecording("My screen recording tips.mov"))
+    }
+    func testNamesOfThisAppsVideos() {
+        let w = ["Keep", "Best", "iPhone", "Memory"]
+        XCTAssertTrue(Find.endsInSizeWord("Harbour morning iPhone.mov", words: w)); XCTAssertTrue(Find.endsInSizeWord("Boat iPhone 2.mov", words: w))
+        XCTAssertFalse(Find.endsInSizeWord("Boat iPhone 2.mov", words: w, numbered: false)); XCTAssertFalse(Find.endsInSizeWord("IMG_0042.MOV", words: w))
+        XCTAssertFalse(Find.endsInSizeWord("iPhone.mov", words: w)); XCTAssertFalse(Find.endsInSizeWord("Holiday 2026.mov", words: w)); XCTAssertFalse(Find.endsInSizeWord("My iphone.mov", words: w))
+    }
+    func testSearchFindsEveryWordWhateverTheCapitalsAndAccents() {
+        XCTAssertTrue(Find.matches("malaga boat", ["Boat trip", "IMG_0042.MOV", "Málaga 2026"])); XCTAssertTrue(Find.matches("  ", ["x"])); XCTAssertTrue(Find.matches("0042", ["Boat", "IMG_0042.MOV"]))
+        XCTAssertFalse(Find.matches("boat lake", ["Boat trip"]))
+    }
+    func testGainIsWhatTheRecommendedSizeFrees() {
+        let g = Find.gain(lake), p = plan(lake, Rules.recommended([lake])!)!
+        XCTAssertEqual(g, lake.bytes - p.bytes); XCTAssertGreaterThan(g, 0)
+        XCTAssertEqual(Find.gain(VideoFacts(width: 1280, height: 720, fps: 30, seconds: 60, bytes: 6_000_000)), 0); XCTAssertEqual(Find.gain(VideoFacts(width: 0, height: 0, fps: 0, seconds: 0, bytes: 0)), 0)
+    }
+    func testTheSameVideoTwice() {
+        let all = [(id: "a", bytes: Int64(500), seconds: 60.0), (id: "b", bytes: 500, seconds: 60.2), (id: "c", bytes: 500, seconds: 90), (id: "d", bytes: 900, seconds: 10), (id: "e", bytes: 900, seconds: 10), (id: "f", bytes: 900, seconds: 10), (id: "g", bytes: 0, seconds: 5), (id: "h", bytes: 0, seconds: 5), (id: "i", bytes: 7, seconds: 5)]
+        XCTAssertEqual(Find.twins(all).map { $0.sorted() }, [["d", "e", "f"], ["a", "b"]]); XCTAssertEqual(Find.twins([]).count, 0)
+    }
+    func testAnOldVideoWithASmallerCopyIsFoundByMomentAndLength() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        func v(_ id: String, _ d: Date?, _ s: Double, _ b: Int64, _ ours: Bool = false) -> Find.Seen { Find.Seen(id: id, date: d, seconds: s, bytes: b, ours: ours) }
+        let all = [v("old", t, 60, 900), v("new", t.addingTimeInterval(0.4), 60.1, 200, true), v("other", t, 45, 900), v("later", t.addingTimeInterval(5), 60, 900), v("undated", nil, 60, 900), v("lighter", t, 60, 100)]
+        XCTAssertEqual(Find.haveSmallerCopy(all), ["old": ["new"]]); XCTAssertEqual(Find.haveSmallerCopy(all.filter { !$0.ours }), [:])
+    }
+    func testCameraNames() {
+        XCTAssertEqual(Find.camera(make: "Apple", model: "iPhone 15 Pro"), "iPhone 15 Pro"); XCTAssertEqual(Find.camera(make: "GoPro", model: "HERO11 Black"), "GoPro HERO11 Black")
+        XCTAssertEqual(Find.camera(make: "DJI", model: "DJI Mini 4 Pro"), "DJI Mini 4 Pro"); XCTAssertEqual(Find.camera(make: " Sony ", model: nil), "Sony"); XCTAssertNil(Find.camera(make: nil, model: " "))
+    }
+    func testTripsAreRunsOfVideosFarFromHome() {
+        let day = 86_400.0, t = Date(timeIntervalSince1970: 1_800_000_000)
+        func s(_ d: Double, _ lat: Double, _ lon: Double) -> Find.Spot { Find.Spot(date: t.addingTimeInterval(d * day), lat: lat, lon: lon) }
+        // Home: 12 days near Stockholm. A week on the south coast of Spain, one lone video in Oslo, three days in Rome a month later.
+        let home = (0..<12).map { s(Double($0) * 9, 59.33, 18.06) }
+        let all = home + [s(20, 36.62, -4.50), s(21, 36.63, -4.51), s(24, 36.60, -4.49), s(40, 59.91, 10.75), s(60, 41.90, 12.50), s(61, 41.89, 12.48)]
+        let trips = Find.trips(all)
+        XCTAssertEqual(trips.map(\.videos), [2, 3]); XCTAssertEqual(trips.last?.lat ?? 0, 36.62, accuracy: 0.01); XCTAssertEqual(trips.first?.from, t.addingTimeInterval(60 * day))
+        XCTAssertEqual(Find.trips(home), []); XCTAssertEqual(Find.trips([]), [])
+        XCTAssertEqual(Find.km(59.33, 18.06, 36.62, -4.50), 2990, accuracy: 60)
+    }
+    func testTheLookSaysWhatItLeftOut() throws {
+        let d = try temp()
+        try file(d, "Movies/a.mov", 300); try file(d, "Desktop/small.mov", 10); try file(d, "Desktop/tiny.mp4", 20); try file(d, "Downloads/film.mkv", 700); try file(d, "Downloads/clip.AVI", 400); try file(d, "Downloads/little.avi", 5)
+        try file(d, "Library/no.mov", 900); try file(d, "Pictures/P.photoslibrary/originals/no.mov", 900); try file(d, "Applications/X.app/Contents/no.mov", 900)
+        let l = Walk.find(in: d, atLeast: 100).left
+        XCTAssertEqual(l.small, 2); XCTAssertEqual(l.smallBytes, 30); XCTAssertEqual(l.foreign, 2); XCTAssertEqual(l.foreignBytes, 1100); XCTAssertTrue(l.library)
+        XCTAssertEqual(l.libraries.map { ($0 as NSString).lastPathComponent }, ["P.photoslibrary"]); XCTAssertFalse(l.isEmpty); XCTAssertTrue(Walk.Left().isEmpty)
+        XCTAssertEqual((l + l).small, 4); XCTAssertEqual((l + l).libraries.count, 1)
+    }
+    /// 0.5, after the second reviewer: "Smaller copy made" is never said of another video, of a cut, or when the copy is gone.
+    func testTheNoteMarksOnlyTheVideoItWasMadeFrom() {
+        func note(_ bytes: Int64, whole: Bool = true, there: Bool = true) -> Find.Note { Find.Note(old: ["file:/a.mov"], oldBytes: [bytes], word: "iPhone", whole: whole, there: there) }
+        XCTAssertEqual(Find.madeOf([note(900)], weight: ["file:/a.mov": 900]), ["file:/a.mov": ["iPhone"]])
+        XCTAssertEqual(Find.madeOf([note(900)], weight: ["file:/a.mov": 700]), [:], "another video at the same path")
+        XCTAssertEqual(Find.madeOf([note(900, whole: false)], weight: ["file:/a.mov": 900]), [:], "a cut is no copy of the whole")
+        XCTAssertEqual(Find.madeOf([note(900, there: false)], weight: ["file:/a.mov": 900]), [:], "the copy was removed")
+        XCTAssertEqual(Find.madeOf([note(900)], weight: [:]), [:], "the old one is gone")
+        XCTAssertEqual(Find.madeOf([note(0)], weight: ["file:/a.mov": 900]), [:], "its weight was not known then")
+        XCTAssertTrue(Find.matches("harb mor", folded: Find.fold("Harbour Mörning.mov Movies")))
+        XCTAssertFalse(Find.matches("harb lake", folded: Find.fold("Harbour morning.mov Movies")))
+    }
 }

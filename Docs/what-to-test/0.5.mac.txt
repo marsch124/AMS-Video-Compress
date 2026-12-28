@@ -1,0 +1,7 @@
+Your 14 Finding picks. All on the Videos list.
+1. The card at the top now says what you could free. Each row says what it frees, in green.
+2. Sort: press Most to gain. Search: type part of a name, a folder or a camera.
+3. Only: try 4K, Long, Old format, Screen recordings, Twice, Downloads, WhatsApp. With one on, "Tick all" ticks everything listed.
+4. By: choose a camera, an album, a year or a trip. Clear puts everything back.
+5. Make one video smaller: its old one then says "Smaller copy made", and the new one is not listed ("Show smaller copies" brings it back).
+6. Not listed: says what the look through this Mac leaves out, and opens WhatsApp's folder.

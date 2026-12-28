@@ -1,4 +1,4 @@
-# AMS Video Compress: specification (0.4)
+# AMS Video Compress: specification (0.5)
 
 ## 1. Purpose
 Make videos smaller without thinking about technical settings. Mac is the main device; the same app runs on iPad and iPhone.
@@ -11,10 +11,10 @@ Make videos smaller without thinking about technical settings. Mac is the main d
   - A disk that gives no answer: 20 seconds per video, after three in a row the rest of that folder waits for the next look, and the app says how many were left out.
   - Folders the system does not allow are named under the buttons.
 - Share › Compress (extension, all devices, up to 200 videos): see 2b.
-- Always biggest first. "Old and big" shows only videos over 1 year old and over 500 MB.
+- Biggest first unless Sort says otherwise. Search, sorting and filters: see 2d (0.5). "Old and big" (over 1 year old and over 500 MB) is one of the filters since 0.5.
 - A row shows picture, name, date, length and weight; where it comes from (mark and word: Photos, the folder on the Mac, Files on iPhone and iPad, Shared); and its format.
 - Format = picture size (8K, 4K, Full HD, HD, otherwise the shorter side, such as 1440p), packing (H.264, HEVC, ProRes …) and kind of file. The packing of a Photos video is read when its row is seen, only if the video lies on the device; otherwise it is left out until the video is made. The new format is read from the new video itself. New videos are always HEVC in a MOV file.
-- The two sorting buttons are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
+- Search and filters are hidden while nothing is listed. A Photos video is named by its place when it has one, otherwise by its date.
 - Slow motion, Cinematic and Spatial videos carry a lock and cannot be ticked: they would lose what makes them special.
 
 - 0.3, a video that is only in the cloud (Mac): its row says “In the cloud” and has a Fetch button beside it. Fetch asks the system to load the file (any cloud that works through the Finder), shows the percentage when the system tells it, else a turning wheel, and Stop ends it. Before it starts, the app checks for free space (the video plus 1 GB). When the file is here it is read like any other and can be ticked; it is not ticked by itself. A click on the row asks “Fetch this video?” with its weight first. A fetch that fails says why.
@@ -30,6 +30,48 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 
 ## 2c. The window on Mac and iPad
 Three columns: the videos, with Add videos under them; the sizes, with Add to queue under them; the queue, with the cog for Settings at the bottom right. iPhone: two tabs, Add videos and the cog at the top.
+
+## 2d. Finding (0.5)
+Everything here only changes which videos are listed and in what order. Nothing is removed or changed by it. The choices are not kept: each start shows all videos, biggest first; Clear does the same at once.
+
+**Where it is.** Mac and wide iPad: a search field above the list and a filter card as the first thing in the list (it scrolls away with it). iPhone and narrow windows: the search field with a Filter button beside it; the button opens the Filter page (half or full height, Done closes it, the count at its top changes while you choose) and says “Filter · 2” in full colour when two things narrow the list.
+
+**You could free (pick 23).** The card at the top says “You could free X by making N videos smaller”: for every listed video, its weight minus the weight at the size the app recommends for that video alone (the Recommended rule of 0.4), counted only when that is more than nothing. With a search or filter on it says “These could free” and counts only the listed ones. Videos that count nothing: left-as-they-are videos (slow motion, Cinematic, Spatial, only in the cloud), smaller copies this app made, and old videos whose smaller copy exists. What was saved so far follows in the same card; with nothing to free, the card shows only what was saved, as before. Each row says “frees X” in green under its weight when X is more than nothing.
+
+**Sort (24).** Biggest (default) or Most to gain (most freed first; equal gains by weight). With Twice on, the order is by weight, then length, so the two of a pair stand together.
+
+**Search (25).** All words must be found, in any order, whatever the capitals and accents, in: the name shown, the file name, the folder name (Mac; “Files”, “Photos”, “Shared” otherwise) or the camera. The cross empties the field.
+
+**Quick filters (26, 27, 28, 30).** Chips in the line “Only”; several together narrow further (all must fit). A chip is offered only when at least one video fits it, or while it is on.
+- Old and big: over 1 year old and over 500 MB (brown).
+- 4K: the shorter side of the picture is 2000 or more (navy).
+- Long: 5 minutes or more (orange).
+- Old format: H.264, MPEG-4 or Motion JPEG (slate). For a Photos video the format must have been read (see “Reading formats and cameras”).
+- Screen recordings (blue): Photos marks them itself; a file counts when its name begins with “Screen Recording”, “ScreenRecording”, “RPReplay”, “Simulator Screen Recording”, “Bildschirmaufnahme” or “Skärminspelning” (capitals and accents do not matter).
+- Twice (plum, two squares): two or more listed videos with the same weight to the byte and a length within half a second. Smaller copies of this app and the kept copies of shared videos are not compared. Each row says “Twice: also in <place>” (Photos, the folder, Files), each place once. The app does not remove a twin.
+- Downloads · weight (olive): files whose path has a Downloads folder in it. WhatsApp · weight (green): files whose path or name has “whatsapp” in it, and Photos videos in an album whose name has “WhatsApp” in it. The weight is that of all videos there.
+
+**Show (19).** All, Mac (Files on iPhone and iPad), Photos: offered when there are videos of both kinds. If the last video of the chosen kind goes, the choice falls back to All.
+
+**Smaller copies (17, 18).**
+- A video is “a smaller copy of this app” when (a) it is a Photos video the app noted when it saved it (`made.json`, the last 5000, on this device) and it is still there, or (b) a file carries the app’s caption line (for files only this counts, so another file that later lies where a copy was is never taken for one), or (c) a Photos video’s file name ends in a size word of the app and `.mov` in small letters (the app’s own way of naming; a number after the size word does not count here). For (c) the name is only a first guess: once the video itself was read (see “Reading formats and cameras”), its own caption line decides, so “Northern Light.mov” is listed as soon as it was read. A Photos video that is only in iCloud keeps the guess.
+- Such copies are left out of the list. The line “Show” then has “Show N smaller copies”; pressed, they are listed with the mark “A smaller copy from this app” (indigo tick in a circle, the mark of Done in the queue) and the button says “Hide the smaller copies”. When every listed video is such a copy, the empty list says so and offers “Show them”.
+- An old video says “Smaller copy made: iPhone, Memory” (the sizes made; “(joined)” where that applies) when the note names it, the new video is still there (a file: with the weight it was saved with), the new video holds the whole old one (a cut video does not, so it never marks its old one) and the old video still has the weight it had when the copy was made (another video that later lies at the same path is not marked; an old video whose weight was not known then is not marked), or when a smaller copy of this app in the list has the same moment (within 1.5 seconds) and the same length (within 0.6 seconds) and is lighter: that finds a copy made on another device. The old video stays listed and can be ticked again; it counts nothing in “You could free”.
+- Whether the noted new videos are still there is checked at start, whenever Photos says its library changed, after old videos were removed, and when the app comes to the front (then at most every 20 seconds); one question to Photos, only when Photos is allowed; files by looking. Until the first check after a start is back, no old video is marked from the note. A renamed new video is noted under its new place.
+
+**Camera (29).** A menu of every camera named by the videos (maker and model as the video says, the maker not said twice), most videos first, with the number of videos. Files: read from the file with its other facts (once more after the update to 0.5). Photos: see below. “All cameras” takes the choice off. Gold.
+
+**Album (20).** A menu of the Photos albums that hold at least one video (your own albums and those synced or shared into the library), by name, with the number of videos. Choosing one lists its videos; with “Tick all” the whole album is ticked. “All albums” takes the choice off; an album that is removed while chosen falls off. Rose.
+
+**Year or trip (21).** Blue. A menu of the years of your videos, newest first, with the number of videos; and, with Photos videos that carry a place, trips. A trip is a run of two or more Photos videos (the app’s own copies not counted) made more than 75 km from home, with not more than 3 days between one and the next. Home is the half-degree square of the map with videos on the most different days. A trip is named by the place of its first video (asked from Apple once and kept; up to 30 trips, newest first) and its days; without a name it shows the days alone. Choosing a trip lists every video dated within its days, also those without a place and files. Without internet a trip shows its days alone; the name is asked again when the app comes to the front.
+
+**Tick all (20, 21).** With a search or a filter on, a line above the rows says “N videos · weight” and has one button: “Tick all N”; when everything listed is ticked, “Untick all” (it unticks only the listed ones). At most 200 videos are ticked at once: beyond that the button says “Tick the first N” for the room that is left, and at 200 the line says so. Left-as-they-are videos are never ticked. Also not ticked by the button: a smaller copy of this app, a video that has one already, and the second (third …) of the same video twice; the button then says “Tick N of them”. They can still be ticked by hand; of a pair where one is ticked already, the other is left out.
+
+**Reading formats and cameras.** Photos does not say how a video is packed or which camera made it. The app opens each Photos video that lies on the device once, quietly, one after the other, never fetching one from iCloud for it, and keeps what it read (`photo-facts.json`: format, pictures a second, camera). While it reads, a line in the filter card says “Reading formats and cameras · 300 of 2400” and the list is brought up to date every few seconds. The same reading tells whether a Photos video is one of the app’s own copies. A video that is only in iCloud stays unknown: it is not in Old format or under a camera until it was made once.
+
+**Not listed, and why (31, Mac).** The button “Not listed” at the end of the filter card (and a row in Settings) opens a page that says what the look through the chosen folders left out, with the figures of the last look: videos under 5 MB (number and weight); kinds the Mac cannot read, from 5 MB (avi, mkv, wmv, webm, flv, mts, m2ts, vob, divx, mpg, mpeg; number and weight); libraries of other apps (Photos, iMovie, Final Cut, TV; those met are named); the Library folder; hidden folders and the inside of apps; folders the system did not allow; videos a disk gave no answer for; folders and disks not connected. A chosen folder that lies inside another chosen one is looked through with the outer one, so nothing is counted twice; a chosen folder the outer look never enters (in the Library folder, hidden, inside an app or a library) is looked through by itself. “Choose WhatsApp’s folder” opens the system’s window at `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media` (hidden files shown), where WhatsApp for Mac keeps the videos of the chats; chosen, it is looked through like any other folder. “Add a folder or disk” is there too.
+
+**Signs added in 0.5.** Weight on a scale = what could be freed (the card, Most to gain). Green “frees X” = that video’s part of it. Indigo tick in a circle on a row = a smaller copy exists or this is one (the same mark as Done in the queue: a new video is made). Two squares, plum = the same video twice. Crossed eye, slate = not listed.
 
 ## 3. Sizes
 - Best (up to 4K), iPad, iPhone (Full HD), Memory (small), Under a limit the user sets (each video, 500 MB at first).
@@ -103,7 +145,8 @@ Three columns: the videos, with Add videos under them; the sizes, with Add to qu
 ## 9. Data
 - Queue: on the device only. iCloud key-value storage: space saved per device (added up in the app) and the list of tags.
 - "Saved" counts only when an old video is really removed.
-- Nothing is sent anywhere else, except asking Apple for place names.
+- 0.5, kept on the device only: the note of the new videos the app made and their old ones (`made.json`, places and size words, no pictures), what was read of Photos videos (`photo-facts.json`), the file names of Photos videos (in the app’s settings, to tell screen recordings and the app’s own copies), and the names of places asked for once.
+- Nothing is sent anywhere else, except asking Apple for place names (a video’s place, and the middle of a trip).
 
 ## 10. Test switches
-`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; `-inbox:<folder>` uses that folder as the Share box (kept copies in `<folder>-app`); on the Mac `-mac:<folder>` as the allowed folder, `-quiet` and `-shot:<file>`; `-cloud:<part of a name>` shows that video as if it were only in the cloud. With `-demo`, what is known about Mac videos is kept in its own file (mac-facts-demo.json).
+`-demo:<folder>` works on that folder only (no Photos, no iCloud, no saved queue, new files in `<folder>-new` on the Mac); `-open:`, `-sizes:`, `-look:`, `-side`, `-page:`; `-inbox:<folder>` uses that folder as the Share box (kept copies in `<folder>-app`); on the Mac `-mac:<folder>` as the allowed folder, `-quiet` and `-shot:<file>`; `-cloud:<part of a name>` shows that video as if it were only in the cloud. With `-demo`, what is known about Mac videos is kept in its own file (mac-facts-demo.json), and so is the note of new videos (made-demo.json). 0.5: `-find:gain,twice,4k,long,old,oldformat,screen,copies,downloads,whatsapp` sets sorting and filters, `-search:<words>` the search, `-none` unticks everything, `-open:filters` opens the Filter page and `-open:left` the page “Not listed, and why”. With `-demo` no trips are named and no Photos videos are read.

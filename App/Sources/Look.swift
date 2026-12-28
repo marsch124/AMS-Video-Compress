@@ -23,7 +23,7 @@ extension Color {
 }
 
 enum Look {
-    static let act = Color(hex: "0878B8"), indigo = Color(hex: "4F46D6"), brown = Color(hex: "8D5426"), plum = Color(hex: "8A2F9B")
+    static let act = Color(hex: "0878B8"), indigo = Color(hex: "4F46D6"), brown = Color(hex: "8D5426"), plum = Color(hex: "8A2F9B"), rose = Color(hex: "B0307A")
     static let violet = Color(hex: "6D35D9"), blue = Color(hex: "1769E0"), green = Color(hex: "1F8F36"), gold = Color(hex: "A06A00")
     /// The four sizes of 0.4. Orange is a warm amber, well away from the alarm red.
     static let navy = Color(hex: "27407F"), orange = Color(hex: "CC5F00"), olive = Color(hex: "6A7A10"), slate = Color(hex: "56627A")

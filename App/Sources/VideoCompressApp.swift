@@ -82,6 +82,8 @@ struct RootView: View {
             case .limit: LimitSheet()
             case .settings: SettingsSheet()
             case .player(let j): PlayerSheet(jobs: j)
+            case .filters: FilterSheet()
+            case .leftOut: LeftOutSheet()
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
@@ -161,6 +163,15 @@ struct RootView: View {
         await app.add(files: [URL(fileURLWithPath: d)])
         app.selected = Array(app.shown.prefix(3).map(\.id)); app.focus = app.selected.first
         if LaunchArg.has("-thirty") { app.thirty = true }
+        // `-find:gain,twice,4k,long,old,oldformat,screen,copies,downloads,whatsapp` and `-search:<words>` set the list's filters.
+        if let f = LaunchArg.value("-find") {
+            let on = Set(f.split(separator: ",").map(String.init)); var x = app.finding
+            if on.contains("gain") { x.sort = .gain }; x.twice = on.contains("twice"); x.fourK = on.contains("4k"); x.long = on.contains("long"); x.oldAndBig = on.contains("old"); x.oldFormat = on.contains("oldformat")
+            x.screen = on.contains("screen"); x.copies = on.contains("copies"); x.spot = on.contains("downloads") ? .downloads : on.contains("whatsapp") ? .whatsapp : nil
+            app.finding = x
+        }
+        if let t = LaunchArg.value("-search") { app.finding.text = t }
+        if LaunchArg.has("-none") { app.selected = []; app.focus = nil }
         if let s = LaunchArg.value("-sizes") { app.sizes = Set(s.split(separator: ",").compactMap { SizeChoice(rawValue: String($0)) }) }
         switch LaunchArg.value("-open") {
         case "compare": app.comparing = app.focus
@@ -168,6 +179,8 @@ struct RootView: View {
         case "join": app.sheet = .join
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
+        case "filters": app.sheet = .filters
+        case "left": app.sheet = .leftOut
         case "size":
             #if os(iOS)
             choosingSize = width != .regular

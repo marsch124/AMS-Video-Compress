@@ -98,6 +98,20 @@ public enum Compressor {
         }
         return false
     }
+    /// The camera that made the video, in words ("iPhone 15 Pro"), or nil when the video does not say.
+    public static func camera(_ asset: AVAsset) async -> String? {
+        let all = ((try? await asset.load(.metadata)) ?? []) + ((try? await asset.load(.commonMetadata)) ?? [])
+        func text(_ ids: [AVMetadataIdentifier], _ key: AVMetadataKey) async -> String? {
+            for m in all where m.identifier.map(ids.contains) == true || m.commonKey == key { if let s = try? await m.load(.stringValue), !s.isEmpty { return s } }
+            return nil
+        }
+        return Find.camera(make: await text([.quickTimeMetadataMake, .commonIdentifierMake], .commonKeyMake), model: await text([.quickTimeMetadataModel, .commonIdentifierModel], .commonKeyModel))
+    }
+    /// Made by this app: its line stands in the caption (0.3 and later).
+    public static func isOurs(_ asset: AVAsset) async -> Bool {
+        for m in (try? await asset.load(.metadata)) ?? [] where m.identifier == .quickTimeMetadataDescription { if let s = try? await m.load(.stringValue), s.contains(Words.madeBy) { return true } }
+        return false
+    }
     /// What would be lost if this video were made smaller, or nil.
     public static func special(_ asset: AVAsset) async -> String? {
         let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []

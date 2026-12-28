@@ -10,15 +10,30 @@ import UIKit
 
 struct Edit: Equatable { var name: String?; var tags: [String] = []; var from: Double = 0; var to: Double? }
 
+/// What the list shows and in what order (0.5). Fresh at every start.
+struct Finding: Equatable {
+    enum Source: String, CaseIterable, Identifiable { case all, files, photos; var id: String { rawValue } }
+    enum Sort { case biggest, gain }
+    /// Places where videos are often forgotten.
+    enum Spot: String { case downloads, whatsapp }
+    var source = Source.all, sort = Sort.biggest, text = ""
+    var oldAndBig = false, fourK = false, long = false, oldFormat = false, screen = false, twice = false
+    /// The smaller copies this app made are listed too. Off: they are left out.
+    var copies = false
+    var camera: String?, album: Album?, year: Int?, trip: Find.Trip?, spot: Spot?
+    /// How many things narrow the list.
+    var count: Int { [oldAndBig, fourK, long, oldFormat, screen, twice, camera != nil, album != nil, year != nil, trip != nil, spot != nil, source != .all].filter { $0 }.count }
+    var narrowed: Bool { count > 0 || !text.trimmingCharacters(in: .whitespaces).isEmpty }
+}
+
 @MainActor @Observable
 final class AppModel {
-    enum Filter { case biggest, oldAndBig }
-    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut" } } }
 
-    var photoItems: [VideoItem] = [] { didSet { relist() } }
-    var fileItems: [VideoItem] = [] { didSet { relist() } }
+    var photoItems: [VideoItem] = [] { didSet { reindex() } }
+    var fileItems: [VideoItem] = [] { didSet { reindex() } }
     /// Found in the folders of this Mac the user allowed (Mac only).
-    var macItems: [VideoItem] = [] { didSet { relist() } }
+    var macItems: [VideoItem] = [] { didSet { reindex() } }
     var macLoading = false
     /// Later looks go on quietly behind the list.
     private(set) var macFirst = true
@@ -32,7 +47,8 @@ final class AppModel {
     struct MacFolder: Codable, Equatable { var name: String, path: String, mark: Data; var url: URL?; enum CodingKeys: CodingKey { case name, path, mark } }
     var loading = false
     var photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    var filter = Filter.biggest { didSet { relist() } }
+    /// The search, the sorting and the filters of the list.
+    var finding = Finding() { didSet { if finding != oldValue { relist() } } }
     /// The rows in order, and every video by its id: made once per change, not at every redraw.
     private(set) var shown: [VideoItem] = []
     private var index: [String: VideoItem] = [:]
@@ -40,7 +56,7 @@ final class AppModel {
     var selected: [String] = []
     /// The video the tools (Compare, Cut, Name) act on.
     var focus: String?
-    var edits: [String: Edit] = [:]
+    var edits: [String: Edit] = [:] { didSet { hay = [:] } }
     var sizes: Set<SizeChoice> = [.iphone]
     /// "30 pictures a second": fast videos (50, 60 and more) keep every second picture. Off at every start.
     var thirty = false
@@ -94,22 +110,328 @@ final class AppModel {
         }
         if !AppModel.isDemo { Library.sweep() }
         cloud?.synchronize(); readCloud()
+        readPhotoFacts(); checkMade(now: true)
     }
 
     // MARK: The list
 
     private(set) var all: [VideoItem] = []
-    private func relist() {
+    /// What the listed videos could free at the size recommended for each of them, and how many of them it is.
+    private(set) var could: Int64 = 0
+    private(set) var couldVideos = 0
+    private(set) var shownBytes: Int64 = 0
+    /// How many videos each filter would show: a filter that would show nothing is not offered.
+    struct Counts: Equatable { var oldAndBig = 0, fourK = 0, long = 0, oldFormat = 0, screen = 0, twice = 0, files = 0, photos = 0, copies = 0, downloads = 0, whatsapp = 0; var downloadsBytes: Int64 = 0, whatsappBytes: Int64 = 0 }
+    private(set) var counts = Counts()
+    struct Named: Identifiable, Equatable { let name: String, videos: Int; var id: String { name } }
+    private(set) var cameraList: [Named] = []
+    struct Year: Identifiable, Equatable { let year: Int, videos: Int; var id: Int { year } }
+    private(set) var yearList: [Year] = []
+    private(set) var trips: [Find.Trip] = []
+    private var tripNames: [Double: String] = [:]
+    private(set) var albums: [Album] = []
+    private var albumIDs = Set<String>()
+    private var whatsappIDs = Set<String>()
+    /// What the look through the Mac left out, and why.
+    private(set) var macLeft = Walk.Left()
+    /// The smaller copies this app made; old videos that have one (with its sizes); the same video twice.
+    private var oursIDs = Set<String>()
+    /// Photos videos whose own line was read: true = made by this app, false = not, whatever the name says.
+    private var oursRead: [String: Bool] = [:]
+    @ObservationIgnored private var hay: [String: String] = [:]
+    private var copyOf: [String: String] = [:]
+    private var twinOf: [String: [String]] = [:]
+    private var gains: [String: (bytes: Int64, fps: Double, gain: Int64)] = [:]
+    /// What this app made on this device, and which of it is still where it was saved.
+    // Pictures and tests start without the note of an earlier run.
+    private var made = AppModel.isDemo ? [] : Library.madeList()
+    private var madeThere = Set<String>()
+    private var madeChecked = Date.distantPast
+
+    func isOurs(_ v: VideoItem) -> Bool { oursIDs.contains(v.id) }
+    /// The sizes of this old video's smaller copies ("iPhone"); "" when there is a copy of unknown size; nil when there is none.
+    func copyMade(_ v: VideoItem) -> String? { copyOf[v.id] }
+    /// Where the same video lies once more.
+    func twins(_ v: VideoItem) -> [VideoItem] { (twinOf[v.id] ?? []).compactMap { index[$0] } }
+    /// What this video could free. Nothing for a video that is left as it is, is a smaller copy itself, or has one.
+    func gain(_ v: VideoItem) -> Int64 { v.special != nil || oursIDs.contains(v.id) || copyOf[v.id] != nil ? 0 : gains[v.id]?.gain ?? 0 }
+    func camera(_ v: VideoItem) -> String? { v.camera ?? cameras[v.id] }
+    func codec(_ v: VideoItem) -> String? { codecs[v.id] ?? v.facts.codec }
+    /// Where a video lives, in one word: Photos, its folder on the Mac, Files, Shared.
+    func home(_ v: VideoItem) -> String {
+        if v.place.isCopy { return "Shared" }
+        guard let p = v.path else { return "Photos" }
+        #if os(macOS)
+        return URL(fileURLWithPath: p).deletingLastPathComponent().lastPathComponent
+        #else
+        return "Files"
+        #endif
+    }
+    private func inSpot(_ v: VideoItem, _ s: Finding.Spot) -> Bool {
+        switch s {
+        case .downloads: return v.path?.contains("/Downloads/") == true
+        case .whatsapp: return (v.path ?? v.fileName ?? "").localizedCaseInsensitiveContains("whatsapp") || whatsappIDs.contains(v.id)
+        }
+    }
+
+    /// The videos changed: everything that is worked out from all of them together, once.
+    private func reindex() {
         let added = Set(fileItems.map(\.id))
         all = fileItems + macItems.filter { !added.contains($0.id) } + photoItems
         index = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let l = filter == .oldAndBig ? all.filter { Rules.isOldAndBig(date: $0.date, bytes: $0.facts.bytes) } : all
-        shown = l.sorted { $0.facts.bytes > $1.facts.bytes }
+        // The smaller copies this app made: the video says so itself, or it was noted here when it was made.
+        // Only a noted video that is still there counts; and what a Photos video says itself goes before its name.
+        // A file says it itself (its caption line is always read), so the note is asked for Photos videos only:
+        // another file that lies at a noted path later is never taken for a copy.
+        let noted = Set(made.map(\.new.key)).intersection(madeThere)
+        let ours = Set(all.filter { ($0.isPhoto && noted.contains($0.place.key)) || (oursRead[$0.id] ?? $0.ours) }.map(\.id))
+        oursIDs = ours
+        // Old videos whose smaller copy exists: by that note, and by the same moment and length (a copy made on another device).
+        // A cut video is no copy of the whole old one; and the old one must still be the video it was (same weight), not another at its path.
+        var weight: [String: Int64] = [:]
+        if !made.isEmpty { for v in all { weight[v.place.key] = v.facts.bytes } }
+        let byOld = Find.madeOf(made.map { Find.Note(old: $0.old, oldBytes: $0.oldBytes ?? [], word: $0.word, whole: $0.whole != false, there: madeThere.contains($0.new.key)) }, weight: weight)
+        let found = Find.haveSmallerCopy(all.map { Find.Seen(id: $0.id, date: $0.date, seconds: $0.facts.seconds, bytes: $0.facts.bytes, ours: ours.contains($0.id)) })
+        let words = SizeChoice.allCases.map(\.word)
+        var copies: [String: String] = [:]
+        if !byOld.isEmpty || !found.isEmpty {
+            for v in all where !ours.contains(v.id) {
+                var w = byOld[v.place.key] ?? []
+                for id in found[v.id] ?? [] {
+                    // The size is the last size word in the copy's name ("Boat iPhone 2").
+                    let name = (index[id]?.fileName).map { ($0 as NSString).deletingPathExtension } ?? ""
+                    if let last = name.split(separator: " ").map(String.init).last(where: words.contains), !w.contains(where: { $0.hasPrefix(last) }) { w.append(last) }
+                }
+                if !w.isEmpty || found[v.id] != nil { copies[v.id] = w.joined(separator: ", ") }
+            }
+        }
+        copyOf = copies
+        // The same video twice. A copy the app holds of a shared video is not counted: it goes by itself.
+        let plain = all.filter { !ours.contains($0.id) }
+        var tw: [String: [String]] = [:]
+        for g in Find.twins(plain.filter { !$0.place.isCopy }.map { (id: $0.id, bytes: $0.facts.bytes, seconds: $0.facts.seconds) }) { for id in g { tw[id] = g.filter { $0 != id } } }
+        twinOf = tw
+        var g: [String: (bytes: Int64, fps: Double, gain: Int64)] = [:]
+        for v in all { let f = known(v); if let o = gains[v.id], o.bytes == f.bytes, o.fps == f.fps { g[v.id] = o } else { g[v.id] = (f.bytes, f.fps, Find.gain(f)) } }
+        gains = g
+        var c = Counts(), cams: [String: Int] = [:], years: [Int: Int] = [:]
+        let cal = Calendar.current
+        c.copies = ours.count
+        for v in plain {
+            if Rules.isOldAndBig(date: v.date, bytes: v.facts.bytes) { c.oldAndBig += 1 }
+            if Find.is4K(v.facts) { c.fourK += 1 }
+            if Find.isLong(v.facts) { c.long += 1 }
+            if Find.isOldFormat(codec(v)) { c.oldFormat += 1 }
+            if v.screen { c.screen += 1 }
+            if tw[v.id] != nil { c.twice += 1 }
+            if v.isPhoto { c.photos += 1 } else { c.files += 1 }
+            if inSpot(v, .downloads) { c.downloads += 1; c.downloadsBytes += v.facts.bytes }
+            if inSpot(v, .whatsapp) { c.whatsapp += 1; c.whatsappBytes += v.facts.bytes }
+            if let n = camera(v) { cams[n, default: 0] += 1 }
+            if let d = v.date { years[cal.component(.year, from: d), default: 0] += 1 }
+        }
+        counts = c
+        cameraList = cams.map { Named(name: $0.key, videos: $0.value) }.sorted { $0.videos != $1.videos ? $0.videos > $1.videos : $0.name < $1.name }
+        yearList = years.map { Year(year: $0.key, videos: $0.value) }.sorted { $0.year > $1.year }
+        let t = Find.trips(photoItems.filter { !ours.contains($0.id) }.compactMap { v in v.date.flatMap { d in v.coordinate.map { Find.Spot(date: d, lat: $0.latitude, lon: $0.longitude) } } })
+        if t != trips { trips = t; nameTrips() }
+        hay = [:]
+        // A choice that is no longer there (its last video went) must not leave the list empty for no visible reason.
+        var f = finding
+        if let x = f.camera, cams[x] == nil { f.camera = nil }
+        if let x = f.year, years[x] == nil { f.year = nil }
+        // The same trip with one video more or fewer is still that trip.
+        // If its first video went, the trip that covers the same days; and if none does, the choice stays: the list then says why it is empty.
+        if let x = f.trip { f.trip = t.first { $0.id == x.id } ?? t.first { $0.from <= x.to && $0.to >= x.from } ?? x }
+        if f.source == .files, c.files == 0 { f.source = .all }
+        if f.source == .photos, c.photos == 0 { f.source = .all }
+        if f != finding { finding = f } else { relist() }
     }
+    /// The search or a filter changed: which videos are listed, in what order, and what they add up to.
+    private func relist() {
+        let f = finding, cal = Calendar.current, text = f.text.trimmingCharacters(in: .whitespaces)
+        let days: ClosedRange<Date>? = f.trip.map { cal.startOfDay(for: $0.from)...(cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: $0.to)) ?? $0.to) }
+        var l = all.filter { v in
+            if !f.copies, oursIDs.contains(v.id) { return false }
+            if f.source == .files, v.isPhoto { return false }
+            if f.source == .photos, !v.isPhoto { return false }
+            if f.oldAndBig, !Rules.isOldAndBig(date: v.date, bytes: v.facts.bytes) { return false }
+            if f.fourK, !Find.is4K(v.facts) { return false }
+            if f.long, !Find.isLong(v.facts) { return false }
+            if f.oldFormat, !Find.isOldFormat(codec(v)) { return false }
+            if f.screen, !v.screen { return false }
+            if f.twice, twinOf[v.id] == nil { return false }
+            if let x = f.camera, camera(v) != x { return false }
+            if f.album != nil, !albumIDs.contains(v.id) { return false }
+            if let x = f.year, v.date.map({ cal.component(.year, from: $0) }) != x { return false }
+            if let days, v.date.map(days.contains) != true { return false }
+            if let x = f.spot, !inSpot(v, x) { return false }
+            if !text.isEmpty, !Find.matches(text, folded: searchText(v)) { return false }
+            return true
+        }
+        if f.twice { l.sort { $0.facts.bytes != $1.facts.bytes ? $0.facts.bytes > $1.facts.bytes : $0.facts.seconds != $1.facts.seconds ? $0.facts.seconds < $1.facts.seconds : $0.id < $1.id } }
+        else if f.sort == .gain { l.sort { let a = gain($0), b = gain($1); return a != b ? a > b : $0.facts.bytes > $1.facts.bytes } }
+        else { l.sort { $0.facts.bytes > $1.facts.bytes } }
+        shown = l
+        var sum: Int64 = 0, n = 0, bytes: Int64 = 0
+        for v in l { bytes += v.facts.bytes; let x = gain(v); if x > 0 { sum += x; n += 1 } }
+        could = sum; couldVideos = n; shownBytes = bytes
+    }
+
+    // MARK: Finding (0.5)
+
+    /// Up to this many are ticked in one go: more would make the row of ticked videos above the sizes too long to use.
+    static let tickLimit = 200
+    /// What "Tick all" ticks: not a smaller copy of this app, not a video that has one already, and of the same video twice only the first.
+    var tickable: [VideoItem] {
+        var seen = Set(selected)
+        return shown.filter { v in
+            guard v.special == nil, !oursIDs.contains(v.id), copyOf[v.id] == nil else { return false }
+            if let t = twinOf[v.id] { if !seen.isDisjoint(with: t) { return false }; seen.insert(v.id) }
+            return true
+        }
+    }
+    /// What the search looks through for one video, folded once and kept until the videos or a name change.
+    private func searchText(_ v: VideoItem) -> String {
+        if let h = hay[v.id] { return h }
+        let h = Find.fold([title(v), v.fileName ?? "", v.path.map { _ in home(v) } ?? "", camera(v) ?? ""].joined(separator: " "))
+        hay[v.id] = h; return h
+    }
+    func tickAll() {
+        for v in tickable where !selected.contains(v.id) { guard selected.count < AppModel.tickLimit else { break }; selected.append(v.id) }
+        if focus == nil { focus = selected.first }
+    }
+    func untickAll() { let here = Set(shown.map(\.id)); selected.removeAll(where: here.contains); if let f = focus, !selected.contains(f) { focus = selected.first } }
+    func clearFinding() { albumIDs = []; finding = Finding() }
+    /// An album as filter: its videos are read once, when it is chosen.
+    func pick(album a: Album?) { albumIDs = a.map { Library.albumVideos($0.id) } ?? []; finding.album = a; relist() }
+    /// "Torremolinos · 20 – 27 Dec 2026"; without a name while Apple has not been asked, or does not know the place.
+    func word(_ t: Find.Trip) -> String {
+        let cal = Calendar.current, same = cal.isDate(t.from, inSameDayAs: t.to)
+        let days = same ? t.from.formatted(.dateTime.day().month(.abbreviated).year()) : (t.from..<t.to).formatted(.interval.day().month(.abbreviated).year())
+        return [tripNames[t.id], days].compactMap { $0 }.joined(separator: " · ")
+    }
+    private var naming = false
+    /// Asks Apple for the place of each trip, one after the other, newest first; what was asked once is kept.
+    private func nameTrips() {
+        guard !naming, !AppModel.isDemo else { return }
+        naming = true
+        let asked = trips.map(\.id)
+        Task { [weak self] in
+            for t in (self?.trips ?? []).prefix(30) {
+                guard let self else { return }
+                if self.tripNames[t.id] != nil { continue }
+                let key = String(format: "%.2f,%.2f", t.lat, t.lon)
+                if let n = self.placeCache[key] { self.tripNames[t.id] = n; continue }
+                if let p = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: t.lat, longitude: t.lon)).first, let n = p.locality ?? p.name {
+                    self.placeCache[key] = n; self.hay = [:]; UserDefaults.standard.set(self.placeCache, forKey: "places"); self.tripNames[t.id] = n
+                }
+            }
+            self?.naming = false
+            // Trips that came while this ran are named next; without internet it is tried again when the app comes to the front.
+            if let self, self.trips.prefix(30).contains(where: { self.tripNames[$0.id] == nil }), self.trips.map(\.id) != asked { self.nameTrips() }
+        }
+    }
+    private func loadAlbums() {
+        guard photoAccess == .authorized || photoAccess == .limited else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let l = Library.albums()
+            let wa = l.filter { $0.title.localizedCaseInsensitiveContains("whatsapp") }.reduce(into: Set<String>()) { $0.formUnion(Library.albumVideos($1.id)) }
+            let chosen = await self?.finding.album, now = chosen.map { Library.albumVideos($0.id) }
+            await MainActor.run {
+                guard let self else { return }
+                self.albums = l; self.whatsappIDs = wa
+                // The chosen album may have got or lost videos, or be gone.
+                if let chosen, self.finding.album == chosen { if l.contains(where: { $0.id == chosen.id }) { self.albumIDs = now ?? [] } else { self.albumIDs = []; self.finding.album = nil } }
+                self.reindex()
+            }
+        }
+    }
+    /// A new video was saved: noted, so it is left out of the list and its old one says "Smaller copy made".
+    private func noteMade(_ j: Job, _ place: Place) {
+        made.removeAll { $0.new == place }
+        var weight: [String: Int64] = [:]
+        for v in all { weight[v.place.key] = v.facts.bytes }
+        let cut = j.clips.contains { $0.from > 0 || $0.to != nil }
+        made.append(Made(old: j.clips.map(\.place.key), new: place, word: j.choice.word + (j.clips.count > 1 ? " (joined)" : ""),
+                         oldBytes: j.clips.map { c in weight[c.place.key].flatMap { $0 > 0 ? $0 : nil } ?? Library.bytes(c.place) }, newBytes: Library.bytes(place), whole: !cut))
+        madeThere.insert(place.key); Library.keep(made: made); reindex()
+    }
+    /// A saved video got a new name: in Photos it is another video now, a file has another path.
+    private func noteMoved(_ old: Place, to new: Place) {
+        guard old != new, let i = made.firstIndex(where: { $0.new == old }) else { return }
+        made[i].new = new; madeThere.insert(new.key); Library.keep(made: made); reindex()
+    }
+    /// Which noted videos are still where they were saved (one may have been removed in Photos or the Finder). At most every five minutes.
+    private func checkMade(now: Bool = false) {
+        let l = made
+        guard !l.isEmpty, now || Date().timeIntervalSince(madeChecked) > 20 else { return }
+        madeChecked = Date()
+        Task.detached(priority: .utility) { [weak self] in
+            let there = Library.stillThere(l)
+            await MainActor.run {
+                guard let self else { return }
+                // Noted while the check ran: still counted as there.
+                let now = there.union(self.made.filter { !l.contains($0) }.map(\.new.key))
+                if now != self.madeThere { self.madeThere = now; self.reindex() }
+            }
+        }
+    }
+
+    // MARK: Formats and cameras of Photos videos (0.5)
+
+    private struct PhotoFact: Codable { var codec: String?; var fps: Double?; var camera: String?; var ours: Bool? }
+    private let photoFactsFile = Library.support.appendingPathComponent("photo-facts.json")
+    private func readPhotoFacts() {
+        guard !AppModel.isDemo, let d = try? Data(contentsOf: photoFactsFile), let l = try? JSONDecoder().decode([String: PhotoFact].self, from: d) else { return }
+        for (id, f) in l { if let c = f.codec { codecs[id] = c }; if let r = f.fps { rates[id] = r }; if let c = f.camera { cameras[id] = c }; if let o = f.ours { oursRead[id] = o } }
+    }
+    private func keepPhotoFacts() {
+        guard !AppModel.isDemo else { return }
+        // Everything known is kept, also while the Photos videos are not all read yet (a queue that goes on right after the start).
+        var l: [String: PhotoFact] = [:]
+        for id in Set(codecs.keys).union(cameras.keys).union(oursRead.keys) where id.hasPrefix("photo:") { l[id] = PhotoFact(codec: codecs[id], fps: rates[id], camera: cameras[id], ours: oursRead[id]) }
+        let file = photoFactsFile
+        Task.detached(priority: .utility) { try? JSONEncoder().encode(l).write(to: file, options: .atomic) }
+    }
+    /// How far the app is with reading the format and camera of every Photos video; nil when it is not reading.
+    private(set) var learning: (done: Int, of: Int)?
+    private var learner: Task<Void, Never>?
+    private var askedAll = Set<String>()
+    /// Photos does not say how a video is packed or which camera made it: each video that lies on this device is opened once,
+    /// quietly, one after the other, and what it says is kept. Old format and Camera then know every video, not only those seen.
+    private func learnAll() {
+        guard learner == nil, !AppModel.isDemo else { return }
+        let todo = photoItems.filter { codecs[$0.id] == nil && !askedAll.contains($0.id) }
+        guard !todo.isEmpty else { return }
+        learner = Task(priority: .utility) { [weak self] in
+            var n = 0, fresh = false, told = Date()
+            for v in todo {
+                guard let self, !Task.isCancelled else { return }
+                self.askedAll.insert(v.id); n += 1
+                if self.codecs[v.id] == nil, case .photos(let id) = v.place {
+                    let f = await Library.format(photo: id)
+                    if let c = f.codec { self.codecs[v.id] = c; fresh = true }
+                    if let r = f.fps { self.rates[v.id] = r }
+                    if let c = f.camera { self.cameras[v.id] = c }
+                    if let o = f.ours { self.oursRead[v.id] = o }
+                }
+                if n % 100 == 0 { self.learning = (n, todo.count) }
+                // The list is brought up to date now and then, not at every video: with a big library each time costs a moment.
+                if fresh, Date().timeIntervalSince(told) > 6 { fresh = false; told = Date(); self.keepPhotoFacts(); self.reindex() }
+            }
+            guard let self else { return }
+            self.learning = nil; self.learner = nil
+            if fresh { self.keepPhotoFacts(); self.reindex() }
+        }
+    }
+
     func item(_ id: String) -> VideoItem? { index[id] }
     var picked: [VideoItem] { selected.compactMap { index[$0] } }
     func title(_ v: VideoItem) -> String { edits[v.id]?.name ?? ownTitle(v) }
-    func ownTitle(_ v: VideoItem) -> String { placeNames[v.id] ?? v.title }
+    /// A place name that was asked for once is known for every video made there.
+    func ownTitle(_ v: VideoItem) -> String { placeNames[v.id] ?? v.coordinate.flatMap { placeCache[String(format: "%.2f,%.2f", $0.latitude, $0.longitude)] } ?? v.title }
+    private var placeCache = (UserDefaults.standard.dictionary(forKey: "places") as? [String: String]) ?? [:]
 
     func toggle(_ v: VideoItem) {
         if v.special == Library.cloudWord {
@@ -142,6 +464,7 @@ final class AppModel {
                 if over {
                     self.loading = false
                     self.tidySelection()
+                    self.loadAlbums(); self.learnAll(); self.checkMade(now: true)
                 }
             }
         }
@@ -174,9 +497,10 @@ final class AppModel {
         macTask?.cancel(); macLoading = false; macFirst = true; openMacFolders(); macRead = .distantPast
     }
     /// One window of the system: the home folder is already chosen, one click is enough. Another folder or disk is added to it.
-    func chooseMacFolder() {
+    /// `start`: the folder the window opens at (the place where WhatsApp keeps its videos).
+    func chooseMacFolder(at start: URL? = nil) {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = true
-        p.directoryURL = macFolders.isEmpty ? AppModel.home : URL(fileURLWithPath: "/Volumes"); p.prompt = "Show Videos"
+        p.directoryURL = start ?? (macFolders.isEmpty ? AppModel.home : URL(fileURLWithPath: "/Volumes")); p.prompt = "Show Videos"; p.showsHiddenFiles = start != nil
         p.message = macFolders.isEmpty ? "Click Show Videos to list every video in your home folder. Or choose another folder or disk first." : "Choose one more folder or disk to look through."
         guard p.runModal() == .OK, !p.urls.isEmpty else { return }
         let new = p.urls.compactMap { u in (try? u.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)).map { MacFolder(name: u.path == AppModel.home.path ? "Home folder" : u.lastPathComponent, path: u.path, mark: $0) } }
@@ -187,7 +511,7 @@ final class AppModel {
     func dropMacFolder(_ f: MacFolder) {
         keepMacFolders(macFolders.filter { $0.path != f.path })
         macItems.removeAll { v in if case .file(_, let p) = v.place { !macFolders.contains { p.hasPrefix($0.path == "/" ? "/" : $0.path + "/") } } else { false } }
-        macUnread = []; tidySelection(); lookThroughMac()
+        macUnread = []; macLeft = Walk.Left(); tidySelection(); lookThroughMac()
     }
     /// A disk was connected or taken away. Only then are missing folders tried again: asking for a sleeping network disk could hold up the app.
     func disksChanged() {
@@ -202,9 +526,9 @@ final class AppModel {
         macLoading = true; macRead = Date(); macGone = []
         let roots = macFolders.compactMap(\.url), have = macKeys; if macItems.isEmpty { macFirst = true }
         macTask = Task.detached(priority: .userInitiated) { [weak self] in
-            await Library.mac(roots, have: have) { items, over, keys, unread, silent in
+            await Library.mac(roots, have: have) { items, over, keys, unread, silent, left in
                 guard let self, !Task.isCancelled else { return }
-                if over { self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
+                if over { self.macLeft = left; self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
                 else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.macItems += new } }
             }
         }
@@ -275,7 +599,7 @@ final class AppModel {
                     else { message = "The shared video could not be taken over. It is tried again the next time the app opens."; }
                 } else { bad += 1; try? FileManager.default.removeItem(at: e.folder) }
             }
-            if !ids.isEmpty { filter = .biggest; tab = 0 }
+            if !ids.isEmpty { clearFinding(); tab = 0 }
             for id in ids {
                 guard let v = item(id) else { continue }
                 if v.special != nil { toggle(v) } else if !selected.contains(id) { selected.append(id); focus = id }
@@ -326,12 +650,11 @@ final class AppModel {
     func nameByPlace(_ v: VideoItem) async {
         guard let c = v.coordinate, edits[v.id]?.name == nil, asking.count < 40, asking.insert(v.id).inserted else { return }
         let key = String(format: "%.2f,%.2f", c.latitude, c.longitude)
-        var names = (UserDefaults.standard.dictionary(forKey: "places") as? [String: String]) ?? [:]
-        var name = names[key]
+        var name = placeCache[key]
         if name == nil, let p = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude)).first {
-            name = p.locality ?? p.name; names[key] = name; UserDefaults.standard.set(names, forKey: "places")
+            name = p.locality ?? p.name; if let name { placeCache[key] = name; hay = [:]; UserDefaults.standard.set(placeCache, forKey: "places") }
         }
-        if let name { placeNames[v.id] = name }
+        if let name { placeNames[v.id] = name; hay[v.id] = nil }
         asking.remove(v.id)
     }
 
@@ -340,6 +663,8 @@ final class AppModel {
     private var askedCodec = Set<String>()
     /// Pictures a second of Photos videos (Photos itself does not say): learned with the format, and when a video is made.
     private var rates: [String: Double] = [:]
+    /// The cameras of Photos videos, learned the same way.
+    private var cameras: [String: String] = [:]
     func learnFormat(_ v: VideoItem) async {
         guard case .photos(let id) = v.place, codecs[v.id] == nil else { return }
         // Rows that only fly past ask nothing, and only a few ask at a time.
@@ -348,7 +673,21 @@ final class AppModel {
         let f = await Library.format(photo: id)
         if let c = f.codec { codecs[v.id] = c }
         if let r = f.fps { rates[v.id] = r }
+        if let c = f.camera { cameras[v.id] = c }
+        if let o = f.ours { oursRead[v.id] = o }
+        if f.codec != nil || f.camera != nil { indexSoon() }
         askedCodec.remove(v.id)
+    }
+    /// Something was learned about single videos (a row was seen, a video was made): the filters, the camera list and the search
+    /// are brought up to date a moment later, once for all of them, and what was learned is kept.
+    @ObservationIgnored private var indexing: Task<Void, Never>?
+    private func indexSoon() {
+        guard indexing == nil else { return }
+        indexing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            self.indexing = nil; self.keepPhotoFacts(); self.reindex()
+        }
     }
     func format(_ v: VideoItem) -> String { Words.format(v.facts, codec: codecs[v.id]) }
     /// What the ticked videos become in this size, when it is the same for all of them.
@@ -496,6 +835,7 @@ final class AppModel {
             do {
                 let r = try await Library.rename(made, base: base, word: j.choice.word, nameChanged: new != j.name, tags: tags, dropped: dropped, tagsChanged: tags != j.tags)
                 set(id) { $0.name = r.name ?? new; $0.tags = tags; $0.made = r.place; if r.spare != nil, $0.note == "Saved, without the keyword" { $0.note = "" } }
+                noteMoved(made, to: r.place)
                 j.name = r.name ?? new; j.tags = tags; j.made = r.place; lastKnown[id] = j
                 if let s = r.spare { spare.append(s); if case .photos(let old) = s { spareOwed.append(old) } }
                 if !r.note.isEmpty, !notes.contains(r.note) { notes.append(r.note) }
@@ -589,7 +929,7 @@ final class AppModel {
     }
     func pause() { paused = true; handle?.pause() }
     func systemPause() { if !paused { pausedBySystem = true; pause() } }
-    func cameToFront() { breaks = 0; if pausedBySystem { resume() } else { go() } }
+    func cameToFront() { breaks = 0; checkMade(); if trips.prefix(30).contains(where: { tripNames[$0.id] == nil }) { nameTrips() }; if pausedBySystem { resume() } else { go() } }
     func resume() { paused = false; pausedBySystem = false; handle?.resume()
         #if os(iOS)
         if worker != nil { BackgroundRun.shared.begin(self) }
@@ -636,6 +976,7 @@ final class AppModel {
                 codecs[v.id] = c
                 // The rate with the format, also when the making fails or is stopped: the row never asks again.
                 if let r = try? await Compressor.facts(pieces[0].asset, bytes: 0).fps, r > 0 { rates[v.id] = r }
+                indexSoon()
                 let f = format(v); set(j.id) { $0.before = f }
             }
             let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined, thirty: j.thirty ?? false) { p in
@@ -659,6 +1000,7 @@ final class AppModel {
             let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)
             set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note }
             Library.saving(j.id, nil); breaks = 0
+            noteMade(jobs.first { $0.id == j.id } ?? j, made)
             #if os(macOS)
             keyword(j.id, made)
             #endif
@@ -711,6 +1053,7 @@ final class AppModel {
         #endif
         fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
         if gone.count < places.count { message = "\(places.count - gone.count) could not be removed." }
+        madeChecked = .distantPast; checkMade()
         answered(run, 2)
     }
 

@@ -1,0 +1,6 @@
+Your 14 Finding picks. All on the Videos list.
+1. The card at the top now says what you could free. Each row says what it frees, in green.
+2. Search: type part of a name or a camera.
+3. Filter (beside the search): Most to gain, 4K, Long, Old format, Screen recordings, Twice, WhatsApp. With one on, "Tick all" ticks everything listed.
+4. Filter: choose a camera, an album, a year or a trip. Clear puts everything back.
+5. Make one video smaller: its old one then says "Smaller copy made", and the new one is not listed ("Show smaller copies" brings it back).

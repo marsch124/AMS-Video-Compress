@@ -7,24 +7,31 @@ import VideoCore
 struct VideosPane: View {
     @Environment(AppModel.self) private var app
     @State private var picking = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
+    /// Mac and a wide iPad: the filters stand above the rows and scroll away with them. iPhone: a page behind the Filter button.
+    private var wide: Bool {
+        #if os(macOS)
+        true
+        #else
+        width == .regular
+        #endif
+    }
     var body: some View {
-        @Bindable var app = app
         VStack(spacing: 6) {
-            if app.totals.videos > 0 { Hero(symbol: "externaldrive.fill", big: "\(Words.size(app.totals.bytes)) saved", small: app.totals.videos == 1 ? "in 1 video so far" : "in \(app.totals.videos) videos so far") }
-            // They sort what is listed: with nothing listed they would do nothing.
-            if !app.all.isEmpty {
-                HStack(spacing: 6) {
-                    Button { app.filter = .biggest } label: { SymbolLabel("Biggest", "chart.bar.fill") }.buttonStyle(Pill(colour: Look.violet, filled: app.filter == .biggest, wide: true)).accessibilityIdentifier("filter-biggest")
-                    Button { app.filter = .oldAndBig } label: { SymbolLabel("Old and big", "calendar.badge.clock") }.buttonStyle(Pill(colour: Look.brown, filled: app.filter == .oldAndBig, wide: true)).accessibilityIdentifier("filter-old")
-                }
-            }
+            hero
+            // They search and sort what is listed: with nothing listed they would do nothing.
+            if !app.all.isEmpty { search }
             sources
             ScrollView {
                 LazyVStack(spacing: 5) {
+                    if wide, !app.all.isEmpty { FilterPanel() }
                     if app.loading { HStack { ProgressView().controlSize(.small); Text("Reading your videos · \(app.photoItems.count)").font(.subheadline) }.padding(4) }
                     if app.macLoading, app.macFirst { HStack { ProgressView().controlSize(.small); Text(app.macItems.isEmpty ? "Looking through this Mac" : "Looking through this Mac · \(app.macItems.count)").font(.subheadline) }.padding(4) }
+                    if app.finding.narrowed, !app.shown.isEmpty { found }
                     ForEach(app.shown) { v in VideoRow(v: v) }
-                    if app.shown.isEmpty, !app.all.isEmpty, !app.loading, !app.macLoading { Text("No video is older than a year and over 500 MB.").font(.subheadline).foregroundStyle(.secondary).padding() }
+                    if app.shown.isEmpty, !app.all.isEmpty, !app.loading, !app.macLoading { nothing }
                 }
             }.boxID("video-list")
         }
@@ -36,6 +43,51 @@ struct VideosPane: View {
             Button("Cancel", role: .cancel) {}
         } message: { v in Text("It is only in the cloud. Fetch loads \(Words.size(v.facts.bytes)) onto this Mac. Then you can tick it and make it smaller.") }
         #endif
+    }
+    /// What the listed videos could free, and what was saved so far, in one card.
+    @ViewBuilder private var hero: some View {
+        let saved = app.totals.videos > 0 ? "\(Words.size(app.totals.bytes)) saved so far" : nil
+        if app.could > 0 {
+            Hero(symbol: "scalemass.fill", big: "\(app.finding.narrowed ? "These" : "You") could free \(Words.size(app.could))", small: (["by making \(app.couldVideos) \(app.couldVideos == 1 ? "video" : "videos") smaller"] + [saved].compactMap { $0 }).joined(separator: " · "))
+                .accessibilityElement(children: .combine).accessibilityIdentifier("could-free")
+        } else if app.totals.videos > 0 {
+            Hero(symbol: "externaldrive.fill", big: "\(Words.size(app.totals.bytes)) saved", small: app.totals.videos == 1 ? "in 1 video so far" : "in \(app.totals.videos) videos so far")
+        }
+    }
+    private var search: some View {
+        @Bindable var app = app
+        let n = app.finding.count
+        return HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").imageScale(.large).foregroundStyle(.secondary)
+                TextField("Search by name", text: $app.finding.text).textFieldStyle(.plain).autocorrectionDisabled().accessibilityIdentifier("search")
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).submitLabel(.done)
+                    #endif
+                if !app.finding.text.isEmpty { Button { app.finding.text = "" } label: { Image(systemName: "xmark.circle.fill").imageScale(.large).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear the search").help("Clear the search").accessibilityIdentifier("search-clear") }
+            }.padding(.horizontal, 8).padding(.vertical, 6).background(Look.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            if !wide { Button { app.sheet = .filters } label: { SymbolLabel(n > 0 ? "Filter · \(n)" : "Filter", "line.3.horizontal.decrease") }.buttonStyle(Pill(colour: Look.violet, filled: n > 0)).accessibilityIdentifier("open-filters") }
+        }
+    }
+    /// With a search or a filter on: how many are listed, and one button to tick them all (a whole album, a year, a trip).
+    private var found: some View {
+        let can = app.tickable, on = Set(app.selected), open = can.filter { !on.contains($0.id) }.count, room = AppModel.tickLimit - app.selected.count
+        return HStack(spacing: 6) {
+            Text("\(app.shown.count) \(app.shown.count == 1 ? "video" : "videos") · \(Words.size(app.shownBytes))").font(.subheadline.weight(.semibold)).accessibilityIdentifier("found")
+            Spacer(minLength: 2)
+            if can.isEmpty { EmptyView() }
+            else if open == 0 { Button { app.untickAll() } label: { SymbolLabel("Untick all", "circle") }.buttonStyle(Pill(colour: Look.act, filled: false)).accessibilityIdentifier("untick-all") }
+            else if room <= 0 { Text("\(AppModel.tickLimit) ticked: the most at once").font(.subheadline).foregroundStyle(.secondary) }
+            else { Button { app.tickAll() } label: { SymbolLabel(open > room ? "Tick the first \(room)" : can.count == app.shown.count ? "Tick all \(can.count)" : "Tick \(can.count) of them", "checkmark") }.buttonStyle(Pill(colour: Look.act))
+                .help("Not ticked by this: a video that has a smaller copy, a smaller copy itself, and the second of the same video twice").accessibilityIdentifier("tick-all") }
+        }.padding(.horizontal, 4)
+    }
+    private var nothing: some View {
+        VStack(spacing: 6) {
+            Text(app.finding.narrowed ? "No video fits." : "Every video here is a smaller copy this app made.").font(.subheadline).foregroundStyle(.secondary)
+            if app.finding.narrowed { Button { app.clearFinding() } label: { SymbolLabel("Clear search and filters", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("find-clear-empty") }
+            else { Button { app.finding.copies = true } label: { SymbolLabel("Show them", "checkmark.circle.fill") }.buttonStyle(Pill(colour: Look.indigo)) }
+        }.frame(maxWidth: .infinity).padding()
     }
     @ViewBuilder private var sources: some View {
         VStack(spacing: 6) {
@@ -57,6 +109,113 @@ struct VideosPane: View {
             if app.macSilent > 0 { Text("\(app.macSilent) \(app.macSilent == 1 ? "video" : "videos") left out: the disk gave no answer. The app tries again later.").font(.subheadline).card(8) }
             if app.all.isEmpty { Text("Or drop videos and folders on this window.").font(.subheadline).foregroundStyle(.secondary) }
             #endif
+        }
+    }
+}
+
+/// Everything that sorts or narrows the list, each with its own colour (0.5). A filter that would show nothing is not offered.
+struct FilterPanel: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        let f = app.finding, n = app.counts
+        VStack(alignment: .leading, spacing: 5) {
+            if (n.files > 0 && n.photos > 0) || n.copies > 0 {
+                line("Show") {
+                    if n.files > 0, n.photos > 0 {
+                        chip("All", "square.grid.2x2.fill", Look.act, f.source == .all, "all") { app.finding.source = .all }
+                        chip(filesWord, filesSymbol, Look.brown, f.source == .files, "files") { app.finding.source = .files }
+                        chip("Photos", "photo.on.rectangle", Look.green, f.source == .photos, "photos") { app.finding.source = .photos }
+                    }
+                    // The smaller copies this app made are left out, until this is pressed.
+                    if n.copies > 0 { chip(f.copies ? "Hide the smaller copies" : "Show \(n.copies) smaller \(n.copies == 1 ? "copy" : "copies")", "checkmark.circle.fill", Look.indigo, f.copies, "copies") { app.finding.copies.toggle() } }
+                }
+            }
+            line("Sort") {
+                chip("Biggest", "chart.bar.fill", Look.violet, f.sort == .biggest, "biggest") { app.finding.sort = .biggest }
+                chip("Most to gain", "scalemass.fill", Look.green, f.sort == .gain, "gain") { app.finding.sort = .gain }
+            }
+            if n.oldAndBig + n.fourK + n.long + n.oldFormat + n.screen + n.twice + n.downloads + n.whatsapp > 0 || f.count > 0 {
+                line("Only") {
+                    if n.oldAndBig > 0 || f.oldAndBig { chip("Old and big", "calendar.badge.clock", Look.brown, f.oldAndBig, "old") { app.finding.oldAndBig.toggle() } }
+                    if n.fourK > 0 || f.fourK { chip("4K", "4k.tv.fill", Look.navy, f.fourK, "4k") { app.finding.fourK.toggle() } }
+                    if n.long > 0 || f.long { chip("Long", "timer", Look.orange, f.long, "long") { app.finding.long.toggle() } }
+                    if n.oldFormat > 0 || f.oldFormat { chip("Old format", "film.fill", Look.slate, f.oldFormat, "old-format") { app.finding.oldFormat.toggle() } }
+                    if n.screen > 0 || f.screen { chip("Screen recordings", "record.circle", Look.blue, f.screen, "screen") { app.finding.screen.toggle() } }
+                    if n.twice > 0 || f.twice { chip("Twice", "square.on.square", Look.plum, f.twice, "twice") { app.finding.twice.toggle() } }
+                    // Where videos are often forgotten.
+                    if n.downloads > 0 || f.spot == .downloads { chip("Downloads · \(Words.size(n.downloadsBytes))", "arrow.down.circle.fill", Look.olive, f.spot == .downloads, "downloads") { app.finding.spot = f.spot == .downloads ? nil : .downloads } }
+                    if n.whatsapp > 0 || f.spot == .whatsapp { chip("WhatsApp · \(Words.size(n.whatsappBytes))", "message.fill", Look.green, f.spot == .whatsapp, "whatsapp") { app.finding.spot = f.spot == .whatsapp ? nil : .whatsapp } }
+                }
+            }
+            if let l = app.learning { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Reading formats and cameras · \(l.done) of \(l.of)").font(.caption).foregroundStyle(.secondary) }.accessibilityIdentifier("learning") }
+            // The last row: the lists to choose from, then what puts everything back and what the Mac list leaves out.
+            let menus = !app.cameraList.isEmpty || !app.albums.isEmpty || !app.yearList.isEmpty, changed = f.narrowed || f.sort != .biggest || f.copies
+            if menus || changed || showsLeft {
+                line(menus ? "By" : "") {
+                    if !app.cameraList.isEmpty { cameras }
+                    if !app.albums.isEmpty { albums }
+                    if !app.yearList.isEmpty { years }
+                    if changed { Button { app.clearFinding() } label: { SymbolLabel("Clear", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act, filled: false)).help("Back to all videos, biggest first").accessibilityIdentifier("find-clear") }
+                    if showsLeft { Button { app.sheet = .leftOut } label: { SymbolLabel("Not listed", "eye.slash.fill") }.buttonStyle(Pill(colour: Look.slate, filled: false)).help("What the look through this Mac leaves out, and why").accessibilityIdentifier("open-left") }
+                }
+            }
+        }
+        .padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Look.card, in: RoundedRectangle(cornerRadius: Look.corner, style: .continuous)).boxID("filters")
+    }
+    private var showsLeft: Bool {
+        #if os(macOS)
+        !app.macFolders.isEmpty
+        #else
+        false
+        #endif
+    }
+    private var filesWord: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        "Files"
+        #endif
+    }
+    private var filesSymbol: String {
+        #if os(macOS)
+        "macbook"
+        #else
+        "folder.fill"
+        #endif
+    }
+    /// One row of the panel: a small word, then its buttons; they wrap when the column is narrow.
+    private func line<C: View>(_ word: String, @ViewBuilder _ content: () -> C) -> some View {
+        Flow(gap: 5) { if !word.isEmpty { Text(word).font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 32, height: 28, alignment: .leading) }; content() }
+    }
+    private func chip(_ w: String, _ s: String, _ c: Color, _ on: Bool, _ id: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { SymbolLabel(w, s) }.buttonStyle(Pill(colour: c, filled: on)).accessibilityIdentifier("find-" + id).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    /// A button that opens a list to choose from; filled and named by the choice while one is made.
+    private func pick<C: View>(_ w: String, _ s: String, _ c: Color, _ on: Bool, _ id: String, @ViewBuilder _ content: () -> C) -> some View {
+        Menu(content: content) { HStack(spacing: 5) { Image(systemName: s).imageScale(.large); Text(w); Image(systemName: "chevron.down").imageScale(.small) } }
+            .menuStyle(.button).buttonStyle(Pill(colour: c, filled: on)).menuIndicator(.hidden).fixedSize().accessibilityIdentifier("find-" + id)
+    }
+    private var cameras: some View {
+        let f = app.finding
+        return pick(f.camera ?? "Camera", "camera.fill", Look.gold, f.camera != nil, "camera") {
+            if f.camera != nil { Button("All cameras") { app.finding.camera = nil } }
+            ForEach(app.cameraList) { c in let w = "\(c.name) · \(c.videos) \(c.videos == 1 ? "video" : "videos")"; Button(w) { app.finding.camera = c.name } }
+        }
+    }
+    private var albums: some View {
+        let f = app.finding
+        return pick(f.album?.title ?? "Album", "rectangle.stack.fill", Look.rose, f.album != nil, "album") {
+            if f.album != nil { Button("All albums") { app.pick(album: nil) } }
+            ForEach(app.albums) { a in let w = "\(a.title) · \(a.videos) \(a.videos == 1 ? "video" : "videos")"; Button(w) { app.pick(album: a) } }
+        }
+    }
+    private var years: some View {
+        let f = app.finding
+        func set(_ y: Int?, _ t: Find.Trip?) { var x = app.finding; x.year = y; x.trip = t; app.finding = x }
+        return pick(f.trip.map(app.word) ?? f.year.map { String($0) } ?? (app.trips.isEmpty ? "Year" : "Year or trip"), "calendar", Look.blue, f.year != nil || f.trip != nil, "when") {
+            if f.year != nil || f.trip != nil { Button("Any time") { set(nil, nil) } }
+            Section("Year") { ForEach(app.yearList) { y in let w = "\(String(y.year)) · \(y.videos) \(y.videos == 1 ? "video" : "videos")"; Button(w) { set(y.year, nil) } } }
+            if !app.trips.isEmpty { Section("Trip") { ForEach(app.trips.prefix(40)) { t in let w = app.word(t); Button(w) { set(nil, t) } } } }
         }
     }
 }
@@ -106,8 +265,13 @@ struct VideoRow: View {
             Text(facts).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
         }
     }
+    private func mark(_ symbol: String, _ c: Color, _ words: String) -> some View {
+        HStack(spacing: 3) { Image(systemName: symbol).imageScale(.medium); Text(words).lineLimit(1) }.font(.caption.weight(.semibold)).foregroundStyle(Look.ink(c, scheme))
+    }
     private var row: some View {
-        let on = app.selected.contains(v.id), cloud = v.special == Library.cloudWord
+        let on = app.selected.contains(v.id), cloud = v.special == Library.cloudWord, gain = app.gain(v)
+        // Where the same video lies once more, each place once.
+        let twins = app.twins(v).map(app.home).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ", ")
         return Button { app.toggle(v) } label: {
             HStack(spacing: 8) {
                 Thumb(place: v.place, id: v.id)
@@ -117,10 +281,18 @@ struct VideoRow: View {
                     ViewThatFits(in: .horizontal) { origin(facts(true)); origin(facts(false)) }.font(.caption)
                     // Only in the cloud: said here; the button beside the row fetches it.
                     Text(([cloud ? (app.fetchingFiles[v.id] != nil ? "Fetching from the cloud" : Library.cloudWord) : "", app.format(v)]).filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // 0.5: a smaller copy of this video exists, or it is one; and the same video lies somewhere else too.
+                    if let w = app.copyMade(v) { mark("checkmark.circle.fill", Look.indigo, w.isEmpty ? "Smaller copy made" : "Smaller copy made: \(w)").accessibilityIdentifier("copy-made") }
+                    else if app.isOurs(v) { mark("checkmark.circle.fill", Look.indigo, "A smaller copy from this app").accessibilityIdentifier("copy-ours") }
+                    if !twins.isEmpty { mark("square.on.square", Look.plum, "Twice: also in \(twins)").accessibilityIdentifier("twice") }
                 }
                 Spacer(minLength: 2)
                 if let s = v.special, !cloud { Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                Text(Words.size(v.facts.bytes)).font(.callout.bold()).monospacedDigit().fixedSize()
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(Words.size(v.facts.bytes)).font(.callout.bold()).monospacedDigit()
+                    // What it would free at the size the app recommends for it.
+                    if gain > 0 { Text("frees \(Words.size(gain))").font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(Look.ink(Look.green, scheme)).accessibilityIdentifier("frees") }
+                }.fixedSize()
                 if v.special == nil { Tick(on: on) } else if !cloud { Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 25) }
             }.card(5).contentShape(Rectangle())
         }
@@ -133,6 +305,8 @@ struct VideoRow: View {
 
 struct SizesPane: View {
     @Environment(AppModel.self) private var app
+    /// The row of ticked videos: a picture of 54 points, its name and the frame; grows with the text size.
+    @ScaledMetric private var strip: CGFloat = 80
     var body: some View {
         @Bindable var app = app
         VStack(spacing: 6) {
@@ -140,14 +314,15 @@ struct SizesPane: View {
                 VStack(spacing: 8) { Image(systemName: "hand.point.left.fill").font(.system(size: 38)).foregroundStyle(Look.violet); Text("Tick the videos to make smaller.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) { ForEach(app.picked) { v in
+                    // Lazy: 200 videos may be ticked at once. A lazy row takes all the height it is offered, so the height is set.
+                    LazyHStack(spacing: 5) { ForEach(app.picked) { v in
                         let on = app.focus == v.id
                         Button { app.focus = v.id } label: {
                             VStack(spacing: 1) { Thumb(place: v.place, id: v.id, width: 92, height: 54); Text(app.title(v)).font(.caption.weight(.semibold)).lineLimit(1).frame(width: 92) }
                                 .padding(3).background(on ? Look.card : .clear, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(on ? Look.act : .clear, lineWidth: 3) }
                         }.buttonStyle(.plain).accessibilityIdentifier("strip-\(v.title)")
                     } }
-                }
+                }.frame(height: strip)
                 // Two rows where one is too narrow: no word is cut.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 5) { tools1; tools2; Spacer(minLength: 0) }

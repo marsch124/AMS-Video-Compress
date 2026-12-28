@@ -156,3 +156,59 @@ struct PlayerSheet: View {
         .onDisappear { player.pause() }
     }
 }
+
+/// iPhone: the filters as a page. They work at once; the line under the heading says what is listed now.
+struct FilterSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 7) {
+            HStack {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Filter").font(.title3.bold())
+                    Text("\(app.shown.count) \(app.shown.count == 1 ? "video" : "videos") · \(Words.size(app.shownBytes))").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("filter-found")
+                }
+                Spacer()
+                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("filters-done")
+            }
+            ScrollView { FilterPanel() }.scrollBounceBehavior(.basedOnSize)
+        }.padding(10).background(Look.page).macSheet(460, 420).presentationDetents([.medium, .large])
+    }
+}
+
+/// Mac: what the look through the folders leaves out, with figures, and why (0.5).
+struct LeftOutSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        let l = app.macLeft, libs = l.libraries.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+        VStack(spacing: 7) {
+            HStack {
+                Text("Not listed, and why").font(.title3.bold()); Spacer()
+                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("left-done")
+            }
+            ScrollView { VStack(spacing: 6) {
+                if app.macLoading { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Still looking through this Mac. The figures are from the last look.").font(.subheadline) }.card(7) }
+                row("ruler.fill", Look.plum, "Videos under 5 MB", l.small > 0 ? "\(l.small) \(l.small == 1 ? "video" : "videos"), \(Words.size(l.smallBytes)) together. Too little to win." : "None found.")
+                row("questionmark.video.fill", Look.orange, "Kinds the Mac cannot read", l.foreign > 0 ? "\(l.foreign) \(l.foreign == 1 ? "video" : "videos") from 5 MB (AVI, MKV, WMV and the like), \(Words.size(l.foreignBytes)) together. The app cannot open them." : "AVI, MKV, WMV and the like: none found from 5 MB.")
+                row("books.vertical.fill", Look.green, "Libraries of other apps", (libs.isEmpty ? "None found. " : libs.joined(separator: ", ") + ". ") + "Videos in Photos are listed through Photos itself. iMovie, Final Cut and TV keep theirs for their own work.")
+                VStack(alignment: .leading, spacing: 6) {
+                    face("building.columns.fill", Look.navy, "The Library folder", "Where apps keep their own files. WhatsApp on this Mac keeps the videos of your chats there, in its own folder.")
+                    #if os(macOS)
+                    Button { app.chooseMacFolder(at: AppModel.home.appendingPathComponent("Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media", isDirectory: true)) } label: { SymbolLabel("Choose WhatsApp’s folder", "message.fill") }.buttonStyle(Pill(colour: Look.green)).accessibilityIdentifier("left-whatsapp")
+                    Text("The window opens at that folder when WhatsApp is on this Mac: click Show Videos. macOS may ask whether the app may see another app’s data.").font(.caption).foregroundStyle(.secondary)
+                    #endif
+                }.card(7)
+                row("eye.slash.fill", Look.slate, "Hidden folders and the inside of apps", "Folders whose name begins with a dot, and what lies inside an app.")
+                if !app.macUnread.isEmpty { row("hand.raised.fill", Look.brown, "Not allowed by macOS", app.macUnread.prefix(8).joined(separator: ", ") + ". Allow them in System Settings › Privacy & Security › Files & Folders.") }
+                if app.macSilent > 0 { row("externaldrive.fill.badge.exclamationmark", Look.gold, "A disk gave no answer", "\(app.macSilent) \(app.macSilent == 1 ? "video" : "videos"). The app tries again at the next look.") }
+                if !app.macMissing.isEmpty { row("externaldrive.badge.xmark", Look.gold, "Not connected now", app.macMissing.joined(separator: ", ") + ". Listed again when it is back.") }
+                #if os(macOS)
+                Button { app.chooseMacFolder() } label: { SymbolLabel("Add a folder or disk", "plus") }.buttonStyle(Pill(colour: Look.act, big: true)).accessibilityIdentifier("left-add")
+                #endif
+            } }
+        }.padding(10).background(Look.page).macSheet(500, 480).boxID("left-out")
+    }
+    private func face(_ s: String, _ c: Color, _ t: String, _ d: String) -> some View { HStack(alignment: .top, spacing: 10) { Badge(symbol: s, colour: c); VStack(alignment: .leading, spacing: 0) { Text(t).font(.headline); Text(d).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }; Spacer(minLength: 0) } }
+    private func row(_ s: String, _ c: Color, _ t: String, _ d: String) -> some View { face(s, c, t, d).card(7) }
+}
