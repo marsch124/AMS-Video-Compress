@@ -77,6 +77,16 @@ public enum Queue {
         for j in jobs { let k = Key(run: j.run, clips: j.clips); if all[k] == nil { order.append(k) }; all[k, default: []].append(j) }
         return order.map { all[$0]! }
     }
+    /// The job whose name and tags a card shows: the last one still open, since a new name reaches only those; else the first.
+    public static func leader(_ group: [Job]) -> Job { group.last { $0.state == .waiting || $0.state == .running } ?? group[0] }
+    /// A new name and tags for every size of the video that is not saved yet; `saving` = being written to its place just now.
+    /// Also how many sizes keep the old name because they are saved.
+    public static func rename(_ jobs: [Job], _ id: UUID, to base: String, tags: [String], saving: Set<UUID>, word: (SizeChoice) -> String) -> (jobs: [Job], changed: Int, late: Int) {
+        guard let g = groups(jobs).first(where: { $0.contains { $0.id == id } }) else { return (jobs, 0, 1) }
+        let open = Set(g.filter { ($0.state == .waiting || $0.state == .running) && !saving.contains($0.id) }.map(\.id))
+        let late = g.filter { $0.state == .done || saving.contains($0.id) }.count
+        return (jobs.map { j in var j = j; if open.contains(j.id) { j.name = "\(base) \(word(j.choice))"; j.tags = tags }; return j }, open.count, late)
+    }
     /// Where a card stands: each video is in exactly one part of the list.
     public static func state(_ group: [Job]) -> JobState {
         if group.contains(where: { $0.state == .running }) { return .running }

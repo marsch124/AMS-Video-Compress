@@ -74,7 +74,7 @@ struct RootView: View {
         }
         .dropDestination(for: URL.self) { u, _ in Task { await app.add(files: u) }; return true } isTargeted: { over = $0 }
         // On iPhone the size page shows its own sheets while it is open.
-        .sheet(item: Binding(get: { choosingSize ? nil : app.sheet }, set: { if !choosingSize { app.sheet = $0 } })) { s in
+        .sheet(item: Binding(get: { choosingSize ? nil : app.sheet }, set: { if !choosingSize { app.sheet = $0 } }), onDismiss: { if let l = app.late { app.late = nil; app.message = l } }) { s in
             switch s {
             case .name(let id): if let v = app.item(id) { NameSheet(v: v, app: app) }
             case .nameJob(let id): NameSheet(job: id, app: app)
@@ -93,7 +93,7 @@ struct RootView: View {
         #endif
         #if os(iOS)
         // iPad window made wider while the size page was open: that page is gone, and nothing may wait for it.
-        .onChange(of: width) { _, w in if w == .regular { choosingSize = false; closing = false } }
+        .onChange(of: width) { _, w in if w == .regular { if choosingSize { app.sheet = nil }; choosingSize = false; closing = false } }
         #endif
         .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
     }

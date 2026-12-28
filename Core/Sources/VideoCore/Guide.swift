@@ -17,17 +17,17 @@ public enum Guide {
     ]
     public static let signs: [Part] = [
         p("Tick", "checkmark", "0878B8", "Chosen."), p("Lock", "lock.fill", "6B6980", "Left as it is: slow motion, Cinematic or Spatial."),
-        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle.fill", "8A2F9B", "Takes a video out of the queue, or a shared video or a folder out of the list. Nothing is removed from the disk."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
+        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle.fill", "8A2F9B", "Takes this size out of the queue, or a shared video or a folder out of the list. Nothing is removed from the disk."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
         p("Tick in a circle", "checkmark.circle.fill", "4F46D6", "The new video is made and saved."), p("Trash", "trash.fill", "8A2F9B", "Removes old videos, after asking."),
         p("Pictures", "photo.on.rectangle", "1F8F36", "This video is in Photos."), p("Folder", "folder.fill", "8D5426", "This video is a file; on the Mac with its folder's name."), p("Arrow out of a box", "square.and.arrow.up", "8A2F9B", "This video was shared from another app."),
-        p("Drive", "externaldrive.fill", "4F46D6", "Space saved, counted when an old video is removed."), p("Red words", "exclamationmark.triangle.fill", "C62828", "Something went wrong; the old video is untouched."),
+        p("Drive", "externaldrive.fill", "4F46D6", "Space saved, counted when an old video is removed."), p("Red bar or red words", "exclamationmark.triangle.fill", "C62828", "Something went wrong; the old video is untouched."),
     ]
 }
 
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
-        Entry(version: "0.2", date: "Not released yet", new: [
+        Entry(version: "0.2", date: "28 Dec 2026", new: [
             "Mac: Biggest and Old and big now list the videos on your Mac. Click Show the videos on this Mac once and allow your home folder, or choose another folder or disk.",
             "Each video says where it comes from: a green picture sign for Photos, a brown folder with the folder's name for a file.",
             "Format before and after: picture size, how it is packed and the kind of file, such as 4K · H.264 · MOV. In the list, over the sizes, in the queue and when a video is done.",

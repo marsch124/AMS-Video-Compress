@@ -294,8 +294,12 @@ final class AppModel {
     private var codecs: [String: String] = [:]
     private var askedCodec = Set<String>()
     func learnFormat(_ v: VideoItem) async {
-        guard case .photos(let id) = v.place, askedCodec.insert(v.id).inserted else { return }
+        guard case .photos(let id) = v.place, codecs[v.id] == nil else { return }
+        // Rows that only fly past ask nothing, and only a few ask at a time.
+        repeat { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } } while askedCodec.count >= 4
+        guard askedCodec.insert(v.id).inserted else { return }
         if let c = await Library.codec(photo: id) { codecs[v.id] = c }
+        askedCodec.remove(v.id)
     }
     func format(_ v: VideoItem) -> String { Words.format(v.facts, codec: codecs[v.id]) }
     /// What the ticked videos become in this size, when it is the same for all of them.
@@ -341,11 +345,12 @@ final class AppModel {
     private func name(_ base: String, _ c: SizeChoice) -> String { "\(base) \(c.word)" }
     /// A new name and tags for a video in the queue: for every size of it that is not saved yet.
     func rename(_ id: UUID, _ base: String, tags: [String]) {
-        guard let g = Queue.groups(jobs).first(where: { $0.contains { $0.id == id } }) else { message = "This video is saved already, under its old name."; return }
-        let open = g.filter { [.waiting, .running].contains($0.state) && !saving.contains($0.id) }
-        for j in open { set(j.id) { $0.name = name(base, j.choice); $0.tags = tags } }
-        if open.count < g.filter({ $0.state != .skipped && $0.state != .failed }).count { message = open.isEmpty ? "This video is saved already, under its old name." : "One size was saved already, under its old name." }
+        let r = Queue.rename(jobs, id, to: base, tags: tags, saving: saving) { $0.word }
+        jobs = r.jobs
+        if r.late > 0 { late = r.changed == 0 ? "This video is saved already, under its old name." : "\(r.late == 1 ? "One size was" : "\(r.late) sizes were") saved already, under the old name." }
     }
+    /// Told when the name sheet is gone: an alert under an open sheet is refused by the system.
+    var late: String?
     /// Being written to its place just now: too late for another name.
     private var saving = Set<UUID>()
 
@@ -354,7 +359,7 @@ final class AppModel {
         var tags: [String] = []; for v in order { for t in edits[v.id]?.tags ?? [] where !tags.contains(t) { tags.append(t) } }
         let new = SizeChoice.allCases.filter(sizes.contains).map { c in
             Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
-        }
+        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); return j }
         put(new)
     }
     private func put(_ new: [Job]) {
@@ -408,7 +413,11 @@ final class AppModel {
         go()
     }
     /// Stops the running one and leaves it out; the next one starts.
-    func stop() { guard let id = runningID else { return }; set(id) { $0.state = .skipped; $0.note = "Stopped" }; paused = false; pausedBySystem = false; handle?.stop(); opener?.cancel() }
+    func stop() {
+        guard let id = runningID else { return }
+        if saving.contains(id) { message = "This video is finished and being saved just now. It can no longer be stopped."; return }
+        set(id) { $0.state = .skipped; $0.note = "Stopped" }; paused = false; pausedBySystem = false; handle?.stop(); opener?.cancel()
+    }
     func remove(_ j: Job) { if j.state == .waiting { jobs.removeAll { $0.id == j.id } } }
     func move(_ id: UUID, onto t: UUID) { jobs = Queue.move(jobs, id, onto: t) }
     private func set(_ id: UUID, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == id }) { f(&jobs[i]) } }
@@ -446,6 +455,8 @@ final class AppModel {
             withExtendedLifetime(held) {}
             // Read from the new video itself, not from the plan.
             if let f = try? await Compressor.facts(AVURLAsset(url: tmp), bytes: bytes) { set(j.id) { $0.after = Words.format(f) } }
+            // Stopped in the last moment, after the video itself was finished.
+            guard jobs.first(where: { $0.id == j.id })?.state == .running else { throw EngineError.stopped }
             // The name may have been changed since it was started.
             saving.insert(j.id); defer { saving.remove(j.id) }
             let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)

@@ -1,4 +1,4 @@
-# AMS Video Compress: specification (0.2, not released yet)
+# AMS Video Compress: specification (0.2)
 
 ## 1. Purpose
 Make videos smaller without thinking about technical settings. Mac is the main device; the same app runs on iPad and iPhone.

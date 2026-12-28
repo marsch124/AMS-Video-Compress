@@ -14,7 +14,7 @@ struct NameSheet: View {
         save = { n, t in var e = app.edits[v.id] ?? Edit(); e.name = n.isEmpty || n == app.ownTitle(v) ? nil : n; e.tags = t; app.edits[v.id] = e }
     }
     init?(job: UUID, app: AppModel) {
-        guard let j = app.jobs.first(where: { $0.id == job }), let c = j.clips.first else { return nil }
+        guard let j = Queue.groups(app.jobs).first(where: { $0.contains { $0.id == job } }).map(Queue.leader), let c = j.clips.first else { return nil }
         place = c.place; id = c.id; date = app.item(c.id)?.date; begin = (j.baseName, j.tags)
         save = { n, t in app.rename(job, n.isEmpty ? j.baseName : n, tags: t) }
     }

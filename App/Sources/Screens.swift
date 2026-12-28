@@ -203,7 +203,7 @@ struct QueuePane: View {
             }.coordinateSpace(.named("queue"))
         }.boxID("queue").onGeometryChange(for: Bool.self) { $0.size.width < 360 } action: { narrow = $0 }
     }
-    private func title(_ c: Card) -> String { c.jobs[0].baseName }
+    private func title(_ c: Card) -> String { Queue.leader(c.jobs).baseName }
     private func face(_ c: Card) -> some View {
         HStack(spacing: 8) {
             if let clip = c.jobs[0].clips.first { Thumb(place: clip.place, id: clip.id) }

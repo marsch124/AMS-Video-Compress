@@ -82,6 +82,17 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(Queue.groups([a1, b1, a2]).flatMap { $0 }.map(\.id), [a1, a2, b1].map(\.id))
     }
 
+    func testRenameInTheQueueReachesOnlyWhatIsNotSaved() {
+        let run = UUID(), clip = Clip(id: "a", place: .photos(id: "a"))
+        var j = [SizeChoice.best, .iphone, .memory].map { Job(run: run, clips: [clip], name: "Lake \($0.rawValue)", tags: [], choice: $0, limitMB: 1, oldBytes: 1, planBytes: 1) }
+        j[0].state = .done; j[1].state = .running
+        var r = Queue.rename(j, j[0].id, to: "Boat", tags: ["Travel"], saving: []) { $0.rawValue }
+        XCTAssertEqual(r.jobs.map(\.name), ["Lake best", "Boat iphone", "Boat memory"]); XCTAssertEqual(r.jobs[2].tags, ["Travel"]); XCTAssertEqual([r.changed, r.late], [2, 1])
+        r = Queue.rename(j, j[0].id, to: "Boat", tags: [], saving: [j[1].id]) { $0.rawValue }
+        XCTAssertEqual(r.jobs.map(\.name), ["Lake best", "Lake iphone", "Boat memory"]); XCTAssertEqual([r.changed, r.late], [1, 2])
+        XCTAssertEqual(Queue.leader(r.jobs).name, "Boat memory")
+        XCTAssertEqual(Queue.rename(j, UUID(), to: "x", tags: [], saving: [], word: { $0.rawValue }).changed, 0)
+    }
     func testFormatWords() throws {
         XCTAssertEqual(Words.format(VideoFacts(width: 2160, height: 3840, fps: 30, seconds: 1, bytes: 1, codec: Words.codec(0x61766331), wrap: Words.wrap("a.mov"))), "4K · H.264 · MOV")
         XCTAssertEqual(Words.format(VideoFacts(width: 1920, height: 1080, fps: 30, seconds: 1, bytes: 1, wrap: "MP4")), "Full HD · MP4")

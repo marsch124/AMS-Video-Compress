@@ -31,7 +31,7 @@ final class ShareUITests: XCTestCase {
         #endif
     }
 
-    /// A name given on the card in the queue must be the file name in Photos. Same conditions, and Photos allowed (simctl privacy).
+    /// A name given before queueing; the file name in Photos is read afterwards from the simulator's Photos store. Same conditions, and Photos allowed (simctl privacy).
     func testNameInPhotos() throws {
         #if os(iOS)
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHARE"] == "1")

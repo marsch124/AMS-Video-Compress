@@ -1,0 +1,6 @@
+Your wishes from 28 December, and the crash is fixed.
+1. Add a small video to the queue. When it is done, click Show: it must play now.
+2. Click "Show the videos on this Mac" and allow your home folder. Is the list right, and how long did it take?
+3. Tick a video and two sizes, then Add to queue: one card, a colour bar for each size. Click Name on the card.
+4. Look at the list: Photos or the folder's name, and the format.
+5. Settings (the cog, bottom right): open "Compress in the Share menu" and switch it on. Then right-click a video in the Finder, Share, Compress.

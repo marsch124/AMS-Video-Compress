@@ -186,7 +186,7 @@ enum Library {
                                  special: special(a), coordinate: a.location?.coordinate)
             out.append(v); fresh.append(v)
             if i % 500 == 499 { let now = fresh; fresh = []; await portion(now, false) }
-            if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights") }
+            if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights"); UserDefaults.standard.set(knownWraps.merging(wraps) { $1 }, forKey: "wraps") }
         }
         UserDefaults.standard.set(weights, forKey: "weights"); UserDefaults.standard.set(wraps, forKey: "wraps")
         let now = out; await portion(now, true)
@@ -207,7 +207,7 @@ enum Library {
     /// How a Photos video is packed, read only when it lies on this device: never fetched for this.
     static func codec(photo id: String) async -> String? {
         guard let a = photo(id) else { return nil }
-        let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current
+        let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current; o.deliveryMode = .highQualityFormat   // the real one, never a small stand-in
         let v: OpenVideo? = await withCheckedContinuation { c in PHImageManager.default().requestAVAsset(forVideo: a, options: o) { x, _, _ in c.resume(returning: x.map { OpenVideo(asset: $0, url: nil) }) } }
         guard let v else { return nil }; return await Compressor.codec(v.asset)
     }
