@@ -54,6 +54,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @State private var over = false
     @State private var choosingSize = false
+    /// The size page is on its way out: a message waits until it is gone.
+    @State private var closing = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var width
     #endif
@@ -80,7 +82,7 @@ struct RootView: View {
             case .player(let j): PlayerSheet(jobs: j)
             }
         }
-        .alert("AMS Video Compress", isPresented: Binding(get: { app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
+        .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
         .task { app.loadPhotos(); app.go(); await demo() }
         .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos() } }
     }
@@ -111,7 +113,7 @@ struct RootView: View {
                     VideosPane()
                     if !app.picked.isEmpty { Button { choosingSize = true } label: { SymbolLabel("Next · \(app.picked.count) \(app.picked.count == 1 ? "video" : "videos")", "arrow.right") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("next") }
                 }.padding(.horizontal, 8).padding(.bottom, 6).background(Look.page)
-                .fullScreenCover(isPresented: $choosingSize) { sizePage }
+                .fullScreenCover(isPresented: $choosingSize, onDismiss: { closing = false }) { sizePage }
             }
             Tab("Queue", systemImage: "list.bullet", value: 1) { VStack(spacing: 6) { Text("Queue").font(.title2.bold()); QueuePane() }.padding(.horizontal, 8).background(Look.page) }.badge(app.open)
         }
@@ -124,7 +126,8 @@ struct RootView: View {
             if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB)).id(id) }
         }
         .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
-        .onChange(of: app.selected) { _, s in if s.isEmpty { choosingSize = false } }
+        .alert("AMS Video Compress", isPresented: Binding(get: { choosingSize && !app.selected.isEmpty && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
+        .onChange(of: app.selected) { _, s in if s.isEmpty { closing = true; choosingSize = false } }
     }
     #endif
 
@@ -141,7 +144,11 @@ struct RootView: View {
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
         case "size": choosingSize = true
-        case "queue", "after": app.addToQueue()
+        case "queue": app.addToQueue()
+        case "remove":   // the whole path to the Trash, for a check with invented videos
+            app.addToQueue()
+            while app.asked.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            let run = app.asked; app.answered(run, 1); await app.removeOld(run, Queue.removable(run, all: app.jobs))
         default: break
         }
     }

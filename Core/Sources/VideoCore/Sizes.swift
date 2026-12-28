@@ -67,14 +67,14 @@ public enum Rules {
     /// The poorest picture that is still worth keeping: bits per second at 480 lines.
     static let floorRate = 350_000.0
 
-    public static func plan(_ v: VideoFacts, _ choice: SizeChoice, limitMB: Int = 500) -> Result<Plan, PlanError> {
+    public static func plan(_ v: VideoFacts, _ choice: SizeChoice, limitMB: Double = 500, mustBeSmaller: Bool = true) -> Result<Plan, PlanError> {
         guard v.width > 0, v.height > 0, v.seconds > 0, v.bytes > 0, v.width.isFinite, v.height.isFinite, v.seconds.isFinite else { return .failure(PlanError(.unreadable)) }
         let sound = v.hasSound ? soundRate : 0
         var side = min(min(v.width, v.height), choice.maxShortSide)
         var rate: Double
         if choice == .under {
             // 4 % is kept back, so the file really ends below the limit.
-            let limit = Double(max(limitMB, 1)) * 1_000_000 * 0.96
+            let limit = max(limitMB, 0.01) * 1_000_000 * 0.96
             rate = limit * 8 / v.seconds - sound
             guard rate >= floorRate else { return .failure(PlanError(.limitTooLow)) }
             // The biggest picture the rate can carry.
@@ -85,8 +85,10 @@ public enum Rules {
             rate = normalRate(v, side: side, full: choice.fullRate, fullSide: choice.maxShortSide)
         }
         let scale = side / min(v.width, v.height)
+        // Cut or joined videos are made even when nothing is won, but never heavier than they were.
+        if !mustBeSmaller { rate = min(rate, max(Double(v.bytes) * 8 / v.seconds - sound, 250_000)) }
         let bytes = Int64((rate + sound) * v.seconds / 8)
-        guard Double(bytes) <= Double(v.bytes) * 0.9 else { return .failure(PlanError(.alreadySmall)) }
+        guard !mustBeSmaller || Double(bytes) <= Double(v.bytes) * 0.9 else { return .failure(PlanError(.alreadySmall)) }
         return .success(Plan(width: even(v.width * scale), height: even(v.height * scale), videoRate: Int(rate), soundRate: Int(sound), bytes: bytes))
     }
 

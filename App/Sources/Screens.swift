@@ -141,7 +141,7 @@ struct QueuePane: View {
         ScrollView {
             VStack(spacing: 5) {
                 if let j = app.running { Heading(word: app.paused ? "Paused" : "Running", symbol: app.paused ? "pause.fill" : "play.fill", colour: Look.act); runningCard(j) }
-                else if app.paused, !app.waiting.isEmpty { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
+                else if app.paused || app.idle, !app.waiting.isEmpty { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
                 if !app.waiting.isEmpty { Heading(word: "Waiting · \(app.waiting.count)", symbol: "clock.fill", colour: Look.brown) }
                 ForEach(app.waiting) { row($0) }
                 let over = app.jobs.filter { [.done, .failed, .skipped].contains($0.state) }
@@ -194,7 +194,7 @@ struct DoneRow: View {
     var body: some View {
         HStack(spacing: 8) {
             JobFace(j: j)
-            if j.state == .done { Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.indigo).accessibilityLabel("Done") }
+            if j.state == .done { if !j.note.isEmpty { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }; Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.indigo).accessibilityLabel("Done") }
             else { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(j.state == .failed ? Look.alarm : .secondary).multilineTextAlignment(.trailing).frame(maxWidth: 130, alignment: .trailing) }
         }.card(5)
     }
@@ -214,7 +214,7 @@ struct AfterRun: View {
             Hero(symbol: done.isEmpty ? "exclamationmark.circle.fill" : "checkmark.circle.fill", big: done.isEmpty ? "No new videos" : "\(done.count) new \(done.count == 1 ? "video" : "videos")", small: done.isEmpty ? "Nothing was changed" : "\(Words.size(done.reduce(0) { $0 + $1.newBytes })) in all")
             ScrollView { VStack(spacing: 5) {
                 if stage == 0 || places.isEmpty { ForEach(run) { DoneRow(j: $0) } } else { ForEach(places, id: \.self) { old($0) } }
-            } }.frame(maxHeight: 330).scrollBounceBehavior(.basedOnSize)
+            } }.frame(height: min(330, CGFloat(stage == 0 || places.isEmpty ? run.count : places.count) * 61)).scrollBounceBehavior(.basedOnSize)
             if done.isEmpty || (stage >= 1 && places.isEmpty) {
                 Button { app.answered(run, 2) } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("after-close")
             } else if stage == 0 {
@@ -233,9 +233,10 @@ struct AfterRun: View {
                 }
             }
         }
-        .padding(12).frame(maxWidth: 460).background(Look.page, in: RoundedRectangle(cornerRadius: 22, style: .continuous)).shadow(color: .black.opacity(0.35), radius: 24).padding(10).boxID("after-run")
+        .padding(12).frame(maxWidth: 460).background(Look.page, in: RoundedRectangle(cornerRadius: 22, style: .continuous)).compositingGroup().shadow(color: .black.opacity(0.35), radius: 24).padding(10).boxID("after-run")
         // A cut video: what was cut away lives only in the old one, so it is not ticked by itself.
-        .onAppear { off = Set(run.flatMap(\.clips).filter { $0.from > 0 || $0.to != nil }.map(\.place)) }
+        // Likewise videos joined from HDR: their full colours are only in the old ones.
+        .onAppear { off = Set(run.flatMap { j in j.clips.filter { $0.from > 0 || $0.to != nil || j.onlyOld != nil } }.map(\.place)) }
     }
     private func where_(_ p: [Place]) -> String {
         let photos = p.contains { if case .photos = $0 { true } else { false } }, files = p.contains { if case .file = $0 { true } else { false } }
@@ -245,13 +246,13 @@ struct AfterRun: View {
         return s.joined(separator: " ")
     }
     private func old(_ p: Place) -> some View {
-        let clip = run.flatMap(\.clips).first { $0.place == p }, cut = clip.map { $0.from > 0 || $0.to != nil } ?? false
+        let clip = run.flatMap(\.clips).first { $0.place == p }, cut = run.flatMap(\.clips).contains { $0.place == p && ($0.from > 0 || $0.to != nil) }, only = run.first { $0.onlyOld != nil && $0.clips.contains { $0.place == p } }?.onlyOld
         return Button { if off.contains(p) { off.remove(p) } else { off.insert(p) } } label: {
             HStack(spacing: 8) {
                 Thumb(place: p, id: clip?.id ?? "")
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(app.all.first { $0.place == p }.map { $0.title } ?? run.first { $0.clips.contains { $0.place == p } }?.name ?? "").font(.body.weight(.semibold)).lineLimit(1)
-                    if cut { Text("Cut: the ends are only in the old one").font(.caption).foregroundStyle(.secondary) }
+                    Text(app.all.first { $0.place == p }.map { app.title($0) } ?? run.first { $0.clips.contains { $0.place == p } }?.name ?? "").font(.body.weight(.semibold)).lineLimit(1)
+                    if cut || only != nil { Text(cut ? "Cut: the ends are only in the old one" : only ?? "").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 2); Text(Words.size(app.all.first { $0.place == p }?.facts.bytes ?? Library.bytes(p))).font(.callout.bold()); Tick(on: !off.contains(p))
             }.card(5).contentShape(Rectangle())

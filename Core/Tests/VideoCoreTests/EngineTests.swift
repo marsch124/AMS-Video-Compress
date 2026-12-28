@@ -49,7 +49,7 @@ final class EngineTests: XCTestCase {
         do { _ = try await Compressor.make([Piece(asset: AVURLAsset(url: a))], choice: .memory, limitMB: 500, oldBytes: bytes(a), out: out, handle: h) { _ in }; XCTFail() } catch { XCTAssertEqual(error as? EngineError, .stopped) }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["a.mov"])
     }
-    func real(_ c: SizeChoice, _ mb: Int = 500) async throws {
+    func real(_ c: SizeChoice, _ mb: Double = 500) async throws {
         guard let p = ProcessInfo.processInfo.environment["REAL_CLIP"] else { throw XCTSkip("no real clip") }
         let src = URL(fileURLWithPath: p), t = Date(), out = dir.appendingPathComponent("r.mov")
         let n = try await Compressor.make([Piece(asset: AVURLAsset(url: src))], choice: c, limitMB: mb, oldBytes: bytes(src), out: out) { _ in }

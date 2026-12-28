@@ -11,6 +11,8 @@ final class CompareModel {
     let item: VideoItem
     let old = AVPlayer(), new = AVPlayer()
     var choice: SizeChoice
+    /// The size the page was opened with.
+    let first: SizeChoice
     var seconds: Double
     var from: Double
     var to: Double
@@ -35,7 +37,7 @@ final class CompareModel {
     private let facts: VideoFacts
 
     init(_ v: VideoItem, edit: Edit?, choice: SizeChoice, limitMB: Int) {
-        item = v; self.choice = choice; seconds = v.facts.seconds; from = edit?.from ?? 0; to = edit?.to ?? v.facts.seconds; self.limitMB = limitMB; facts = v.facts
+        item = v; self.choice = choice; first = choice; seconds = v.facts.seconds; from = edit?.from ?? 0; to = edit?.to ?? v.facts.seconds; self.limitMB = limitMB; facts = v.facts
         at = max(from, min(v.facts.seconds * 0.35, max(from, to - CompareModel.length)))
         for p in [old, new] { p.automaticallyWaitsToMinimizeStalling = false; p.actionAtItemEnd = .pause }
         new.isMuted = true
@@ -72,7 +74,7 @@ final class CompareModel {
         let h = Handle(); handle = h; making = true; ready = false; part = 0
         let c = choice, start = at, len = sample, asset = open.asset
         // "Under" is a limit for the whole video: the sample gets its share.
-        let share = c == .under ? max(1, Int(Double(limitMB) * len / max(to - from, len))) : limitMB
+        let share = c == .under ? Double(limitMB) * len / max(to - from, len) : Double(limitMB)
         let out = room.appendingPathComponent(key + ".mov")
         job = Task {
             do {
@@ -169,7 +171,7 @@ struct CompareView: View {
     }
     private var kept: VideoFacts { m.item.facts.cut(to: m.to - m.from) }
     private func weight(_ c: SizeChoice) -> String {
-        switch Rules.plan(kept, c, limitMB: app.limitMB) { case .success(let p): Words.size(p.bytes); case .failure(let e): e.why == .alreadySmall ? "Small enough" : "Too long" }
+        switch Rules.plan(kept, c, limitMB: Double(app.limitMB), mustBeSmaller: m.from <= 0 && m.to >= m.seconds - 0.05) { case .success(let p): Words.size(p.bytes); case .failure(let e): e.why == .alreadySmall ? "Small enough" : "Too long" }
     }
     private var chips: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: wide ? 5 : 3), spacing: 6) {
@@ -250,7 +252,7 @@ struct CompareView: View {
     private func use() {
         var e = app.edits[m.item.id] ?? Edit()
         e.from = m.from; e.to = m.to < m.seconds - 0.05 ? m.to : nil
-        app.edits[m.item.id] = e; app.sizes = [m.choice]; app.comparing = nil
+        app.edits[m.item.id] = e; if !app.sizes.contains(m.choice) { app.sizes.remove(m.first); app.sizes.insert(m.choice) }; app.comparing = nil
     }
 }
 

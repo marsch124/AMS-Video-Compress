@@ -19,13 +19,31 @@ struct VideoItem: Identifiable, Equatable {
 }
 
 enum LibraryError: LocalizedError {
-    case gone, cloud(String)
+    case gone, cloud(String), folder
     var errorDescription: String? {
         switch self {
         case .gone: "The video is not there any more."
+        case .folder: "The folder for new files is not there. Choose one in Settings."
         case .cloud(let s): "The video could not be fetched from iCloud. \(s)"
         }
     }
+}
+
+/// One request to Photos that can be called off; answers exactly once.
+final class Fetch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var c: CheckedContinuation<OpenVideo, Error>?, id: PHImageRequestID?, off = false
+    func begin(_ c: CheckedContinuation<OpenVideo, Error>) { lock.lock(); let o = off; if !o { self.c = c }; lock.unlock(); if o { c.resume(throwing: EngineError.stopped) } }
+    func running(_ i: PHImageRequestID) { lock.lock(); id = i; let o = off; lock.unlock(); if o { PHImageManager.default().cancelImageRequest(i) } }
+    func end(_ r: Result<OpenVideo, Error>) { lock.lock(); let k = c; c = nil; lock.unlock(); k?.resume(with: r) }
+    func cancel() { lock.lock(); off = true; let i = id; lock.unlock(); if let i { PHImageManager.default().cancelImageRequest(i) }; end(.failure(EngineError.stopped)) }
+}
+
+/// Tells when something changed in Photos.
+final class PhotosWatch: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let told: @Sendable () -> Void
+    init(_ told: @escaping @Sendable () -> Void) { self.told = told; super.init(); PHPhotoLibrary.shared().register(self) }
+    func photoLibraryDidChange(_ c: PHChange) { told() }
 }
 
 /// Opens a video wherever it lives and keeps the door open while it is used.
@@ -62,28 +80,30 @@ enum Library {
         guard let facts = try? await Compressor.facts(asset, bytes: Int64(size)) else { return nil }
         var date = v.creationDate
         if let m = try? await asset.load(.creationDate), let d = try? await m.load(.dateValue) { date = d }
-        return VideoItem(id: "file:" + url.path, place: .file(bookmark: bookmark(url), path: url.path), title: url.deletingPathExtension().lastPathComponent, date: date, facts: facts)
+        return VideoItem(id: "file:" + url.path, place: .file(bookmark: bookmark(url), path: url.path), title: url.deletingPathExtension().lastPathComponent, date: date, facts: facts, special: await Compressor.special(asset))
     }
 
     // MARK: Photos
 
-    /// Every video in Photos. The weights are read one by one, so they come in portions.
+    /// Every video in Photos. The weights are read one by one, so new rows come in portions, and at the end the whole list.
     static func photos(_ portion: @escaping @MainActor ([VideoItem], Bool) -> Void) async {
         let known = (UserDefaults.standard.dictionary(forKey: "weights") as? [String: Int]) ?? [:]
         let o = PHFetchOptions(); o.sortDescriptors = [NSSortDescriptor(key: "duration", ascending: false)]
         let all = PHAsset.fetchAssets(with: .video, options: o)
-        var out: [VideoItem] = [], weights: [String: Int] = [:]
+        var out: [VideoItem] = [], fresh: [VideoItem] = [], weights: [String: Int] = [:], learned = known
         for i in 0..<all.count {
             if Task.isCancelled { return }
             let a = all.object(at: i)
             let key = a.localIdentifier + "·\(Int(a.modificationDate?.timeIntervalSince1970 ?? 0))"
             let bytes = known[key] ?? weight(a)
-            if bytes > 0 { weights[key] = bytes }
+            if bytes > 0 { weights[key] = bytes; learned[key] = bytes }
             let day = a.creationDate?.formatted(.dateTime.day().month(.abbreviated).year()) ?? "Video"
-            out.append(VideoItem(id: "photo:" + a.localIdentifier, place: .photos(id: a.localIdentifier), title: day, date: a.creationDate,
+            let v = VideoItem(id: "photo:" + a.localIdentifier, place: .photos(id: a.localIdentifier), title: day, date: a.creationDate,
                                  facts: VideoFacts(width: Double(a.pixelWidth), height: Double(a.pixelHeight), fps: 30, seconds: a.duration, bytes: Int64(bytes)),
-                                 special: special(a), coordinate: a.location?.coordinate))
-            if i % 100 == 99 { let now = out; await portion(now, false) }
+                                 special: special(a), coordinate: a.location?.coordinate)
+            out.append(v); fresh.append(v)
+            if i % 500 == 499 { let now = fresh; fresh = []; await portion(now, false) }
+            if i % 3000 == 2999 { UserDefaults.standard.set(learned, forKey: "weights") }
         }
         UserDefaults.standard.set(weights, forKey: "weights")
         let now = out; await portion(now, true)
@@ -115,12 +135,16 @@ enum Library {
             guard let a = photo(id) else { throw LibraryError.gone }
             let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = true; o.version = .current; o.deliveryMode = .highQualityFormat
             o.progressHandler = { p, _, _, _ in fetching?(p) }
-            return try await withCheckedThrowingContinuation { c in
-                PHImageManager.default().requestAVAsset(forVideo: a, options: o) { asset, _, info in
-                    if let asset { c.resume(returning: OpenVideo(asset: asset, url: nil)) }
-                    else { c.resume(throwing: LibraryError.cloud((info?[PHImageErrorKey] as? Error)?.localizedDescription ?? "")) }
+            let fetch = Fetch()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { c in
+                    fetch.begin(c)
+                    fetch.running(PHImageManager.default().requestAVAsset(forVideo: a, options: o) { asset, _, info in
+                        if let asset { fetch.end(.success(OpenVideo(asset: asset, url: nil))) }
+                        else { fetch.end(.failure(LibraryError.cloud((info?[PHImageErrorKey] as? Error)?.localizedDescription ?? ""))) }
+                    })
                 }
-            }
+            } onCancel: { fetch.cancel() }
         }
     }
     static func bytes(_ place: Place) -> Int64 {
@@ -136,15 +160,58 @@ enum Library {
         case .photos(let id): return photo(id) != nil
         case .file(let b, let path):
             let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
-            return FileManager.default.fileExists(atPath: u.path)
+            return FileManager.default.fileExists(atPath: u.path) && !inTrash(u)
         }
+    }
+    /// A bookmark follows its file into the Trash; there it does not count as kept.
+    static func inTrash(_ u: URL) -> Bool {
+        let p = u.resolvingSymlinksInPath().path
+        if p.contains("/.Trash/") || p.contains("/.Trashes/") || p.hasSuffix("/.Trash") { return true }
+        var r = FileManager.URLRelationship.other
+        try? FileManager.default.getRelationship(&r, of: .trashDirectory, in: [], toItemAt: u)
+        return r == .contains
+    }
+
+    // MARK: What was being saved when the app was closed
+
+    static func saving(_ job: UUID, _ p: Place?) {
+        var all = UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data] ?? [:]
+        all[job.uuidString] = p.flatMap { try? JSONEncoder().encode($0) }
+        UserDefaults.standard.set(all, forKey: "saving")
+    }
+    /// The new video, if it had been saved before the app was closed.
+    static func saved(_ job: UUID) -> Place? {
+        guard let d = (UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data])?[job.uuidString], let p = try? JSONDecoder().decode(Place.self, from: d) else { return nil }
+        guard case .file(_, let path) = p else { return exists(p) ? p : nil }
+        // The chosen folder's door must be open before its files can be seen.
+        guard let f = try? newFolder() else { return nil }
+        let held = f.startAccessingSecurityScopedResource(); defer { if held { f.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: path) ? .file(bookmark: bookmark(URL(fileURLWithPath: path)), path: path) : nil
+    }
+    /// Half-made videos of an earlier run of the app.
+    static func sweep() {
+        if let f = try? newFolder() {
+            let held = f.startAccessingSecurityScopedResource(); defer { if held { f.stopAccessingSecurityScopedResource() } }
+            for n in (try? FileManager.default.contentsOfDirectory(atPath: f.path)) ?? [] where n.hasPrefix(".AMS-") && n.hasSuffix(".mov") && UUID(uuidString: String(n.dropFirst(5).dropLast(4))) != nil { try? FileManager.default.removeItem(at: f.appendingPathComponent(n)) }
+        }
+        let t = FileManager.default.temporaryDirectory
+        for d in [t, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
+            for n in (try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? [] {
+                let stem = (n as NSString).deletingPathExtension
+                if n.hasPrefix("compare-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
+            }
+        }
+    }
+    static func hasRoom(for bytes: Int64) -> Bool {
+        guard let v = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]), let free = v.volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
+        return free > bytes * 2 + 200_000_000
     }
 
     // MARK: Saving
 
     /// Back to where the old one lives: Photos, or the folder for new files.
-    static func save(_ made: URL, job: Job) async throws -> Place {
-        guard case .photos(let id)? = job.clips.first?.place else { return try saveFile(made, job: job) }
+    static func save(_ made: URL, job: Job) async throws -> (Place, note: String) {
+        guard case .photos(let id)? = job.clips.first?.place else { return (try saveFile(made, job: job), "") }
         let old = photo(id)
         var newID = ""
         try await PHPhotoLibrary.shared().performChanges {
@@ -154,6 +221,13 @@ enum Library {
             r.creationDate = old?.creationDate; r.location = old?.location; r.isFavorite = old?.isFavorite ?? false
             guard let p = r.placeholderForCreatedAsset else { return }
             newID = p.localIdentifier
+            saving(job.id, .photos(id: newID))
+        }
+        guard !newID.isEmpty, let new = photo(newID) else { throw LibraryError.gone }
+        // Albums on their own: if they are refused (only some photos allowed), the video is still saved.
+        var note = ""
+        do { try await PHPhotoLibrary.shared().performChanges {
+            let p = new
             let mine = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
             var albums: [PHAssetCollection] = []
             if let old {
@@ -168,19 +242,25 @@ enum Library {
                 else { PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: tag).addAssets([p] as NSArray) }
             }
             for a in albums where a.canPerform(.addContent) { PHAssetCollectionChangeRequest(for: a)?.addAssets([p] as NSArray) }
-        }
-        guard !newID.isEmpty, photo(newID) != nil else { throw LibraryError.gone }
-        return .photos(id: newID)
+        } } catch { if !job.tags.isEmpty { note = "Saved, but without its tags" } }
+        return (.photos(id: newID), note)
     }
 
-    static var newFolder: URL {
+    /// Throws when the chosen folder is not there: a new video must never land in a hidden place.
+    static func newFolder() throws -> URL {
         #if os(macOS)
         // Tests and pictures save beside their own invented videos, never in the real folder.
         if let d = LaunchArg.value("-demo") {
             let u = URL(fileURLWithPath: d + "-new", isDirectory: true)
             try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u
         }
-        if let d = UserDefaults.standard.data(forKey: "newFolder") { return url(d, path: "") }
+        if let d = UserDefaults.standard.data(forKey: "newFolder") {
+            var stale = false
+            guard let u = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale) else { throw LibraryError.folder }
+            let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+            guard FileManager.default.fileExists(atPath: u.path), !inTrash(u) else { throw LibraryError.folder }
+            return u
+        }
         let base = URL.moviesDirectory
         #else
         let base = URL.documentsDirectory
@@ -188,13 +268,18 @@ enum Library {
         return base.appendingPathComponent("AMS Video Compress", isDirectory: true)
     }
     private static func saveFile(_ made: URL, job: Job) throws -> Place {
-        let folder = newFolder
+        let folder = try newFolder()
         let held = folder.startAccessingSecurityScopedResource(); defer { if held { folder.stopAccessingSecurityScopedResource() } }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = Words.fileName(job.name)
         var out = folder.appendingPathComponent(name + ".mov"), n = 2
         while FileManager.default.fileExists(atPath: out.path) { out = folder.appendingPathComponent("\(name) \(n).mov"); n += 1 }
-        try FileManager.default.moveItem(at: made, to: out)
+        // First under a hidden name on the same disk, then renamed: never a half video under its real name.
+        let half = folder.appendingPathComponent(".AMS-" + job.id.uuidString + ".mov")
+        try? FileManager.default.removeItem(at: half)
+        do { try FileManager.default.moveItem(at: made, to: half) } catch { try? FileManager.default.removeItem(at: half); throw error }
+        saving(job.id, .file(bookmark: Data(), path: out.path))
+        do { try FileManager.default.moveItem(at: half, to: out) } catch { try? FileManager.default.removeItem(at: half); throw error }
         if case .file(let b, let path)? = job.clips.first?.place {
             let u = url(b, path: path); let h = u.startAccessingSecurityScopedResource(); defer { if h { u.stopAccessingSecurityScopedResource() } }
             if let a = try? FileManager.default.attributesOfItem(atPath: u.path) {

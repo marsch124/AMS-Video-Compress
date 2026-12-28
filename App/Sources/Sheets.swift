@@ -12,7 +12,7 @@ struct NameSheet: View {
             SheetHead(title: "Name and tags", cancel: { dismiss() }) {
                 takeFresh()
                 var e = app.edits[v.id] ?? Edit(); let n = name.trimmingCharacters(in: .whitespaces)
-                e.name = n.isEmpty || n == v.title ? nil : n; e.tags = tags; app.edits[v.id] = e; dismiss()
+                e.name = n.isEmpty || n == app.ownTitle(v) ? nil : n; e.tags = tags; app.edits[v.id] = e; dismiss()
             }
             ScrollView { VStack(spacing: 7) {
                 Thumb(place: v.place, id: v.id + "·big", width: nil, height: 180, side: 1000)

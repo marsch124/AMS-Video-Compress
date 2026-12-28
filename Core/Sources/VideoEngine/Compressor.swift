@@ -44,7 +44,7 @@ public enum Compressor {
     }
 
     /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.
-    public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Int, oldBytes: Int64, out: URL, handle: Handle = Handle(),
+    public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Double, oldBytes: Int64, out: URL, handle: Handle = Handle(),
                             mustBeSmaller: Bool = true, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
         guard let first = pieces.first else { throw EngineError.noPicture }
         // Its own folder on the same disk: the system leaves helper files beside a video that was stopped.
@@ -58,13 +58,9 @@ public enum Compressor {
         if let j = joined?.1 { f.width = j.renderSize.width; f.height = j.renderSize.height; f.fps = 1 / max(j.frameDuration.seconds, 1.0 / 240) }
         if let range { f = VideoFacts(width: f.width, height: f.height, fps: f.fps, seconds: range.duration.seconds, bytes: oldBytes, hasSound: f.hasSound) }
         var plan: Plan
-        switch Rules.plan(f, choice, limitMB: limitMB) {
+        switch Rules.plan(f, choice, limitMB: limitMB, mustBeSmaller: mustBeSmaller) {
         case .success(let p): plan = p
-        case .failure(let e):
-            // A compare sample is made even when the copy would not be smaller.
-            if mustBeSmaller || e.why != .alreadySmall { throw EngineError.refused(e.why) }
-            var big = f; big.bytes = .max / 4
-            plan = try Rules.plan(big, choice, limitMB: limitMB).get()
+        case .failure(let e): throw EngineError.refused(e.why)
         }
         var bytes: Int64 = 0
         for go in 0..<4 {
@@ -73,9 +69,9 @@ public enum Compressor {
             try await check(tmp, seconds: f.seconds, sound: f.hasSound)
             // Not `resourceValues`: a URL remembers its first answer, and a second try would look like the first.
             bytes = (try FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
-            guard choice == .under, bytes > Int64(limitMB) * 1_000_000 else { break }
+            guard choice == .under, Double(bytes) > limitMB * 1_000_000 else { break }
             if go == 3 { throw EngineError.refused(.limitTooLow) }
-            plan.videoRate = Int(Double(plan.videoRate) * Double(limitMB) * 1_000_000 / Double(bytes) * 0.93)
+            plan.videoRate = Int(Double(plan.videoRate) * limitMB * 1_000_000 / Double(bytes) * 0.93)
         }
         guard bytes > 0 else { throw EngineError.broken("The new video is empty.") }
         if mustBeSmaller, Double(bytes) > Double(oldBytes) * 0.95 { throw EngineError.notSmaller }
@@ -86,6 +82,31 @@ public enum Compressor {
 
     // MARK: Reading and writing
 
+    public static func isHDR(_ p: Piece) async -> Bool {
+        guard let t = try? await p.asset.loadTracks(withMediaType: .video).first else { return false }
+        return isHDR(try? await t.load(.formatDescriptions).first)
+    }
+    /// More than one real sound track; only the first is kept. (The extra spatial sound of newer iPhones is the same sound again.)
+    public static func hasMoreSounds(_ p: Piece) async -> Bool {
+        for t in ((try? await p.asset.loadTracks(withMediaType: .audio)) ?? []).dropFirst() {
+            if let d = try? await t.load(.formatDescriptions).first, CMFormatDescriptionGetMediaSubType(d) != 0x61706163 { return true }
+        }
+        return false
+    }
+    /// What would be lost if this video were made smaller, or nil.
+    public static func special(_ asset: AVAsset) async -> String? {
+        let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+        if let t = tracks.first {
+            if (try? await t.load(.mediaCharacteristics))?.contains(.containsStereoMultiviewVideo) == true { return "Spatial" }
+        }
+        // The depth of a Cinematic video is a second picture track (a still cover picture is not).
+        let all = (try? await asset.load(.tracks)) ?? []
+        if all.contains(where: { $0.mediaType.rawValue == "auxv" }) { return "Cinematic" }
+        for t in tracks.dropFirst() {
+            if let d = try? await t.load(.formatDescriptions).first, ![kCMVideoCodecType_JPEG, 0x706E6720].contains(CMFormatDescriptionGetMediaSubType(d)) { return "Cinematic" }
+        }
+        return nil
+    }
     private static func isHDR(_ d: CMFormatDescription?) -> Bool {
         guard let d, let t = CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String else { return false }
         return t == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String || t == kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String

@@ -6,7 +6,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     enum Page: String { case home, guide, news }
     @State private var page = Page(rawValue: LaunchArg.value("-page") ?? "") ?? .home
-    @State private var picking = false; @State private var folder = Library.newFolder.lastPathComponent
+    @State private var picking = false; @State private var folder = (try? Library.newFolder().lastPathComponent) ?? "Not there: choose again"
     var body: some View {
         VStack(spacing: 7) {
             HStack {

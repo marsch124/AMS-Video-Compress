@@ -34,8 +34,12 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var newBytes: Int64 = 0
     public var made: Place?
     public var note: String = ""
+    /// Something that lives only in the old video (full colours of a joined HDR video, a second sound): said, and not ticked for removal.
+    public var onlyOld: String?
     /// The first question was answered, or the second one.
     public var asked: Int = 0
+    /// The user wants this one made even when it does not get smaller.
+    public var isCutOrJoined: Bool { clips.count > 1 || clips.contains { $0.from > 0 || $0.to != nil } }
     public init(id: UUID = UUID(), run: UUID, clips: [Clip], name: String, tags: [String], choice: SizeChoice, limitMB: Int, oldBytes: Int64, planBytes: Int64) {
         self.id = id; self.run = run; self.clips = clips; self.name = name; self.tags = tags; self.choice = choice
         self.limitMB = limitMB; self.oldBytes = oldBytes; self.planBytes = planBytes

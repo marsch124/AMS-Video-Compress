@@ -13,7 +13,8 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 - Best (up to 4K), iPad, iPhone (Full HD), Memory (small), Under a limit the user sets (each video, 500 MB at first).
 - One or two sizes at a time; each gives its own new video, named with the size at the end.
 - A picture is never made larger than the old one. If two sizes would give the same video, it is made once.
-- A video that would not get smaller is left out, and the app says so.
+- A video that would not get smaller is left out, and the app says so. Cut and joined videos are made anyway, never heavier than they were.
+- Sound becomes stereo; the extra spatial sound of newer iPhones is not kept.
 - Figures before the run are estimates. Format: HEVC; HDR stays for single videos, joined videos become standard colour.
 - Exact limits, bit rates and rules: `Core/Sources/VideoCore/Sizes.swift`, with tests.
 
@@ -36,11 +37,13 @@ Make videos smaller without thinking about technical settings. Mac is the main d
 1. "Show the new videos?": Show plays them in the app; Not now goes on.
 2. "Remove the old videos?": each old video can be unticked. A cut video is not ticked by itself, because what was cut away lives only in the old one.
 - Before removing, the app checks that every new video is really there. Photos asks once more and keeps old videos 30 days in Recently Deleted; files go to the Trash.
+- Also not ticked by itself: videos joined from HDR (their full colours live only in the old ones) and files with a second sound track. The row says why.
+- A new video that was thrown into the Trash, or has another size than the one made, does not count as saved.
 - An old video is offered only when all its copies in the run are made and no other job still needs it.
 
 ## 8. Where new videos go
 - From Photos: into Photos, with date, place, favourite and albums of the old one.
-- From files: Mac, Movies/AMS Video Compress or a folder chosen in Settings; iPhone and iPad, the app's folder in Files. Dates are kept.
+- From files: Mac, Movies/AMS Video Compress or a folder chosen in Settings; iPhone and iPad, the app's folder in Files. Dates are kept. If the chosen folder is not there, the job stops and says so; nothing is saved in another place.
 
 ## 9. Data
 - Queue: on the device only. iCloud key-value storage: space saved per device (added up in the app) and the list of tags.

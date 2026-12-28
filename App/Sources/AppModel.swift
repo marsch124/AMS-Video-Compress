@@ -14,11 +14,15 @@ final class AppModel {
     enum Filter { case biggest, oldAndBig }
     enum Sheet: Identifiable { case name(String), join, settings, player([Job]), limit; var id: String { switch self { case .name(let i): "n" + i; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit" } } }
 
-    var photoItems: [VideoItem] = []
-    var fileItems: [VideoItem] = []
+    var photoItems: [VideoItem] = [] { didSet { relist() } }
+    var fileItems: [VideoItem] = [] { didSet { relist() } }
     var loading = false
     var photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    var filter = Filter.biggest
+    var filter = Filter.biggest { didSet { relist() } }
+    /// The rows in order, and every video by its id: made once per change, not at every redraw.
+    private(set) var shown: [VideoItem] = []
+    private var index: [String: VideoItem] = [:]
+    private var placeNames: [String: String] = [:]
     var selected: [String] = []
     /// The video the tools (Compare, Cut, Name) act on.
     var focus: String?
@@ -42,6 +46,10 @@ final class AppModel {
     private var runningID: UUID?
     private var worker: Task<Void, Never>?
     private var loader: Task<Void, Never>?
+    private var opener: Task<OpenVideo, Error>?
+    private var breaks = 0
+    private var photosChanged = true
+    private var watch: PhotosWatch?
     private var activity: NSObjectProtocol?
     private let jobsFile: URL = {
         let d = URL.applicationSupportDirectory.appendingPathComponent("AMSVideoCompress", isDirectory: true)
@@ -54,24 +62,31 @@ final class AppModel {
     init() {
         if !AppModel.isDemo, let d = try? Data(contentsOf: jobsFile), let j = try? JSONDecoder().decode([Job].self, from: d) {
             // Finished and asked: no need to keep it.
-            jobs = Queue.afterRestart(j).filter { !([.done, .failed, .skipped].contains($0.state) && $0.asked >= 2) }
+            jobs = Queue.afterRestart(j.map { x in
+                // Saved just before the app was closed: do not make it twice.
+                guard x.state == .running, let p = Library.saved(x.id) else { return x }
+                var x = x; x.state = .done; x.made = p; x.newBytes = Library.bytes(p); return x
+            }).filter { !([.done, .failed, .skipped].contains($0.state) && $0.asked >= 2) }
         }
         NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.readCloud() }
         }
+        if !AppModel.isDemo { Library.sweep() }
         cloud?.synchronize(); readCloud()
     }
 
     // MARK: The list
 
     var all: [VideoItem] { fileItems + photoItems }
-    var shown: [VideoItem] {
+    private func relist() {
+        index = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let l = filter == .oldAndBig ? all.filter { Rules.isOldAndBig(date: $0.date, bytes: $0.facts.bytes) } : all
-        return l.sorted { $0.facts.bytes > $1.facts.bytes }
+        shown = l.sorted { $0.facts.bytes > $1.facts.bytes }
     }
-    func item(_ id: String) -> VideoItem? { all.first { $0.id == id } }
-    var picked: [VideoItem] { let d = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); return selected.compactMap { d[$0] } }
-    func title(_ v: VideoItem) -> String { edits[v.id]?.name ?? v.title }
+    func item(_ id: String) -> VideoItem? { index[id] }
+    var picked: [VideoItem] { selected.compactMap { index[$0] } }
+    func title(_ v: VideoItem) -> String { edits[v.id]?.name ?? ownTitle(v) }
+    func ownTitle(_ v: VideoItem) -> String { placeNames[v.id] ?? v.title }
 
     func toggle(_ v: VideoItem) {
         if let why = v.special { message = "\(why) videos lose what makes them special when they are made smaller, so the app leaves them as they are."; return }
@@ -85,18 +100,17 @@ final class AppModel {
     func loadPhotos() {
         guard !AppModel.isDemo else { return }
         photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard photoAccess == .authorized || photoAccess == .limited, !loading else { return }
-        loading = true
+        guard photoAccess == .authorized || photoAccess == .limited, !loading, photosChanged else { return }
+        loading = true; photosChanged = false
+        if watch == nil { watch = PhotosWatch { [weak self] in Task { @MainActor in self?.photosChanged = true } } }
+        let first = photoItems.isEmpty
         loader = Task.detached(priority: .userInitiated) { [weak self] in
             await Library.photos { items, over in
                 guard let self else { return }
-                let named = Dictionary(self.photoItems.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
-                if over || self.photoItems.count < items.count {
-                    self.photoItems = items.map { v in var v = v; if let t = named[v.id] { v.title = t }; return v }
-                }
+                if over { self.photoItems = items } else if first { self.photoItems += items }
                 if over {
                     self.loading = false
-                    let there = Set(self.all.map(\.id)); self.selected.removeAll { !there.contains($0) }
+                    self.selected.removeAll { self.index[$0] == nil }; if let f = self.focus, self.index[f] == nil { self.focus = self.selected.first }
                 }
             }
         }
@@ -106,17 +120,21 @@ final class AppModel {
         for u in urls {
             let held = u.startAccessingSecurityScopedResource()
             if (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                let e = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-                while let f = e?.nextObject() as? URL { if Library.isVideo(f) { found.append(f) } }
+                found += await Task.detached {
+                    var l: [URL] = []; let e = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+                    while let f = e?.nextObject() as? URL { if Library.isVideo(f) { l.append(f) } }
+                    return l
+                }.value
             } else { found.append(u) }
             if held, !found.contains(u) { heldFolders.append(u) } else if held { heldFolders.append(u) }
         }
-        var bad = 0
+        var bad = 0, new: [VideoItem] = [], have = Set(fileItems.map(\.id))
         for u in found {
             let id = "file:" + u.path
-            if item(id) == nil { if let v = await Library.item(file: u) { fileItems.append(v) } else { bad += 1; continue } }
-            if !selected.contains(id), found.count <= 20 { selected.append(id); focus = id }
+            if have.insert(id).inserted { if let v = await Library.item(file: u) { new.append(v) } else { bad += 1; continue } }
         }
+        let there = Set(fileItems.map(\.id)); fileItems += new.filter { !there.contains($0.id) }
+        if found.count <= 20 { for u in found { let id = "file:" + u.path; if let v = item(id), v.special == nil, !selected.contains(id) { selected.append(id); focus = id } } }
         if bad > 0 { message = bad == 1 ? "One file could not be read as a video." : "\(bad) files could not be read as videos." }
         else if found.isEmpty { message = "There are no videos in that folder." }
     }
@@ -132,7 +150,7 @@ final class AppModel {
         if name == nil, let p = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude)).first {
             name = p.locality ?? p.name; names[key] = name; UserDefaults.standard.set(names, forKey: "places")
         }
-        if let name, let i = photoItems.firstIndex(where: { $0.id == v.id }) { photoItems[i].title = name }
+        if let name { placeNames[v.id] = name }
         asking.remove(v.id)
     }
 
@@ -142,7 +160,7 @@ final class AppModel {
         guard let e = edits[v.id] else { return v.facts }
         return v.facts.cut(to: (e.to ?? v.facts.seconds) - e.from)
     }
-    func plan(_ v: VideoItem, _ c: SizeChoice) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: limitMB) }
+    func plan(_ v: VideoItem, _ c: SizeChoice) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !(clip(v).from > 0 || clip(v).to != nil)) }
     func total(_ c: SizeChoice) -> Int64 { picked.reduce(0) { $0 + ((try? plan($1, c).get().bytes) ?? 0) } }
     var oldTotal: Int64 { picked.reduce(0) { $0 + $1.facts.bytes } }
     var newTotal: Int64 { sizes.reduce(0) { $0 + total($1) } }
@@ -176,7 +194,7 @@ final class AppModel {
         let run = UUID(); let old = order.reduce(Int64(0)) { $0 + facts($1).bytes }
         var tags: [String] = []; for v in order { for t in edits[v.id]?.tags ?? [] where !tags.contains(t) { tags.append(t) } }
         let new = SizeChoice.allCases.filter(sizes.contains).map { c in
-            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c).get().bytes) ?? facts($1).bytes) }, old))
+            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
         }
         put(new)
     }
@@ -189,6 +207,8 @@ final class AppModel {
     var waiting: [Job] { jobs.filter { $0.state == .waiting } }
     var open: Int { jobs.filter { [.waiting, .running].contains($0.state) }.count }
 
+    /// Nothing is being made just now.
+    var idle: Bool { worker == nil }
     func go() {
         guard worker == nil, !paused, Queue.next(jobs) != nil else { return }
         #if os(iOS)
@@ -210,13 +230,25 @@ final class AppModel {
         #else
         if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
         #endif
+        loadPhotos()
+        // The video chip was taken away: try again by itself while the app is in front.
+        guard open > 0, !paused, breaks < 4 else { return }
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .active else { return }
+        #endif
+        Task { try? await Task.sleep(for: .seconds(2)); go() }
     }
     func pause() { paused = true; handle?.pause() }
     func systemPause() { if !paused { pausedBySystem = true; pause() } }
-    func cameToFront() { if pausedBySystem { resume() } else { go() } }
-    func resume() { paused = false; pausedBySystem = false; handle?.resume(); go() }
+    func cameToFront() { breaks = 0; if pausedBySystem { resume() } else { go() } }
+    func resume() { paused = false; pausedBySystem = false; handle?.resume()
+        #if os(iOS)
+        if worker != nil { BackgroundRun.shared.begin(self) }
+        #endif
+        go()
+    }
     /// Stops the running one and leaves it out; the next one starts.
-    func stop() { guard let id = runningID else { return }; set(id) { $0.state = .skipped; $0.note = "Stopped" }; paused = false; handle?.stop() }
+    func stop() { guard let id = runningID else { return }; set(id) { $0.state = .skipped; $0.note = "Stopped" }; paused = false; pausedBySystem = false; handle?.stop(); opener?.cancel() }
     func remove(_ j: Job) { if j.state == .waiting { jobs.removeAll { $0.id == j.id } } }
     func move(_ id: UUID, onto t: UUID) { jobs = Queue.move(jobs, id, onto: t) }
     private func set(_ id: UUID, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == id }) { f(&jobs[i]) } }
@@ -230,20 +262,32 @@ final class AppModel {
         defer { try? FileManager.default.removeItem(at: tmp) }
         do {
             var held: [OpenVideo] = [], pieces: [Piece] = []
+            if case .file? = j.clips.first?.place { _ = try Library.newFolder() }
+            guard Library.hasRoom(for: j.planBytes) else { throw EngineError.broken("There is not enough free space.") }
             for c in j.clips {
-                let v = try await Library.open(c.place) { p in Task { @MainActor in self.fetching = p < 1 ? p : nil } }
+                let o = Task { try await Library.open(c.place) { p in Task { @MainActor in if self.runningID == j.id { self.fetching = p < 1 ? p : nil; self.told() } } } }
+                opener = o; defer { opener = nil }
+                let v = try await o.value
+                if h.isStopped { throw EngineError.stopped }
                 fetching = nil; held.append(v)
                 pieces.append(try await Piece(asset: v.asset, from: c.from, to: c.to))
             }
             if h.isStopped { throw EngineError.stopped }
-            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: j.limitMB, oldBytes: j.oldBytes, out: tmp, handle: h) { p in
+            var only: String?
+            for p in pieces where only == nil {
+                if pieces.count > 1, await Compressor.isHDR(p) { only = "HDR: the full colours are only in the old one" }
+                else if await Compressor.hasMoreSounds(p) { only = "The second sound track is only in the old one" }
+            }
+            set(j.id) { $0.onlyOld = only }
+            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined) { p in
                 Task { @MainActor in if self.runningID == j.id { self.progress = p; self.told() } }
             }
             withExtendedLifetime(held) {}
-            let made = try await Library.save(tmp, job: j)
-            set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made }
+            let (made, note) = try await Library.save(tmp, job: j)
+            set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note }
+            Library.saving(j.id, nil); breaks = 0
         } catch EngineError.stopped { set(j.id) { $0.state = .skipped; $0.note = "Stopped" } }
-        catch EngineError.interrupted { set(j.id) { $0.state = .waiting }; return false }
+        catch EngineError.interrupted { breaks += 1; set(j.id) { $0.state = .waiting }; return false }
         catch EngineError.refused(let r) { set(j.id) { $0.state = .skipped; $0.note = r.words } }
         catch EngineError.notSmaller { set(j.id) { $0.state = .skipped; $0.note = Refusal.alreadySmall.words } }
         catch EngineError.noPicture { set(j.id) { $0.state = .failed; $0.note = Refusal.unreadable.words } }
@@ -253,7 +297,7 @@ final class AppModel {
     }
     private func told() {
         #if os(iOS)
-        BackgroundRun.shared.tell(name: running?.name ?? "", waiting: waiting.count, done: jobs.filter { $0.state == .done }.count, all: jobs.count, part: progress)
+        BackgroundRun.shared.tell(name: running?.name ?? "", waiting: waiting.count, done: jobs.filter { $0.state == .done }.count, all: jobs.count, part: fetching.map { $0 * 0.3 } ?? (0.3 + progress * 0.7))
         #endif
     }
     private func saveJobs() {
@@ -272,7 +316,10 @@ final class AppModel {
     func removeOld(_ run: [Job], _ places: [Place]) async {
         let weights = Dictionary(places.map { ($0, Library.bytes($0)) }, uniquingKeysWith: { a, _ in a })
         // The new copies must really be there before an old one goes.
-        guard run.filter({ $0.state == .done }).allSatisfy({ $0.made.map(Library.exists) ?? false }) else {
+        guard run.filter({ $0.state == .done }).allSatisfy({ j in
+            guard let m = j.made, Library.exists(m) else { return false }
+            if case .file = m { return Library.bytes(m) == j.newBytes }; return true
+        }) else {
             message = "A new video is not where it was saved, so nothing was removed."; return
         }
         let gone = await Library.remove(places)

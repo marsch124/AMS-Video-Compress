@@ -3,8 +3,8 @@ import XCTest
 
 final class RulesTests: XCTestCase {
     let lake = VideoFacts(width: 3840, height: 2160, fps: 30, seconds: 60, bytes: 340_000_000)
-    func plan(_ v: VideoFacts, _ c: SizeChoice, _ mb: Int = 500) -> Plan? { try? Rules.plan(v, c, limitMB: mb).get() }
-    func why(_ v: VideoFacts, _ c: SizeChoice, _ mb: Int = 500) -> Refusal? { if case .failure(let e) = Rules.plan(v, c, limitMB: mb) { return e.why }; return nil }
+    func plan(_ v: VideoFacts, _ c: SizeChoice, _ mb: Double = 500) -> Plan? { try? Rules.plan(v, c, limitMB: mb).get() }
+    func why(_ v: VideoFacts, _ c: SizeChoice, _ mb: Double = 500) -> Refusal? { if case .failure(let e) = Rules.plan(v, c, limitMB: mb) { return e.why }; return nil }
 
     func testMeasuredSizes() {
         XCTAssertEqual(Double(plan(lake, .best)!.bytes) / 1e6, 114, accuracy: 4)
@@ -23,8 +23,19 @@ final class RulesTests: XCTestCase {
     }
     func testUnderStaysUnder() {
         let long = VideoFacts(width: 3840, height: 2160, fps: 60, seconds: 600, bytes: 4_000_000_000)
-        for mb in [50, 100, 500, 1000] { XCTAssertLessThan(plan(long, .under, mb)!.bytes, Int64(mb) * 1_000_000) }
+        for mb in [50, 100, 500, 1000] { XCTAssertLessThan(plan(long, .under, Double(mb))!.bytes, Int64(mb) * 1_000_000) }
         XCTAssertEqual(why(long, .under, 10), .limitTooLow)
+    }
+    func testCutOrJoinedIsMadeButNeverHeavier() {
+        let small = VideoFacts(width: 1280, height: 720, fps: 30, seconds: 60, bytes: 6_000_000)
+        XCTAssertNil(plan(small, .best))
+        let p = try? Rules.plan(small, .best, mustBeSmaller: false).get()
+        XCTAssertLessThanOrEqual(p?.bytes ?? .max, 6_000_000)
+    }
+    /// 25 MB for 10 minutes: the 6-second sample gets its true share, not a whole megabyte.
+    func testSampleHasTheRealQuality() {
+        let whole = VideoFacts(width: 3840, height: 2160, fps: 30, seconds: 600, bytes: 3_400_000_000), part = whole.cut(to: 6)
+        XCTAssertEqual(Double(plan(whole, .under, 45)?.videoRate ?? 0), Double(plan(part, .under, 0.45)?.videoRate ?? 1), accuracy: 2000)
     }
     func testBrokenVideo() { XCTAssertEqual(why(VideoFacts(width: 0, height: 0, fps: 0, seconds: 0, bytes: 0), .best), .unreadable) }
     func testCut() { XCTAssertEqual(lake.cut(to: 30).bytes, 170_000_000) }

@@ -20,7 +20,7 @@ final class BackgroundRun {
                     guard let t = t as? BGContinuedProcessingTask else { return }
                     guard let m = BackgroundRun.shared.model, m.open > 0 else { t.setTaskCompleted(success: true); return }
                     BackgroundRun.shared.task = t
-                    t.progress.totalUnitCount = 1000
+                    t.progress.totalUnitCount = 100_000
                     t.expirationHandler = { Task { @MainActor in BackgroundRun.shared.model?.systemPause(); BackgroundRun.shared.end(done: false) } }
                 }
             }
@@ -32,7 +32,7 @@ final class BackgroundRun {
     }
     func tell(name: String, waiting: Int, done: Int, all: Int, part: Double) {
         guard let task else { return }
-        task.progress.completedUnitCount = Int64((Double(done) + part) / Double(max(all, 1)) * 1000)
+        task.progress.completedUnitCount = Int64((Double(done) + part) / Double(max(all, 1)) * 100_000)
         task.updateTitle(name, subtitle: waiting == 0 ? "The last one" : "\(waiting) more waiting")
     }
     func end(done: Bool) { task?.setTaskCompleted(success: done); task = nil }
