@@ -126,4 +126,42 @@ final class VideoUITests: XCTestCase {
         a.buttons["add-to-queue"].tap()
         see(a.staticTexts["question-show"], 90)
     }
+    #if os(macOS)
+    /// 0.9, the main path on the Mac by its real buttons: tick, size, queue, both questions. It opens the app on the screen, so it runs
+    /// on GitHub only (the job `mac-screen` in tests.yml), on the two videos that Tools/make-demo-videos.swift draws.
+    func testMacMainPath() throws {
+        let demo = ProcessInfo.processInfo.environment["DEMO"] ?? "/tmp/ams-video-demo", made = demo + "-new"
+        func files(_ d: String) -> Set<String> { Set(((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).filter { !$0.hasPrefix(".") }) }
+        let old = files(demo), before = files(made)
+        XCTAssertTrue(old.contains("Harbour morning.mov"), "The invented videos are not in \(demo): \(old)")
+        // Nothing is ticked and no size is chosen at the start: the test does both itself.
+        let a = start(["-none", "-sizes:", "-ApplePersistenceIgnoreState", "YES"])
+        /// Waits for it; when it does not come, the log shows everything that was on the screen instead.
+        func need(_ e: XCUIElement, _ t: TimeInterval = 20) { if !e.waitForExistence(timeout: t) { print(a.debugDescription) }; see(e, 1) }
+        func on(_ e: XCUIElement, _ t: TimeInterval = 20) {
+            let w = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: e)
+            if XCTWaiter().wait(for: [w], timeout: t) != .completed { print(a.debugDescription); XCTFail("Still grey: \(e)") }
+        }
+        // 1. Both videos are listed; nothing can go to the queue yet.
+        let video = a.buttons["video-Harbour morning"]; need(video, 60); need(a.buttons["video-Birthday dinner"])
+        let add = a.buttons["add-to-queue"]; need(add); XCTAssertFalse(add.isEnabled)
+        // 2. One video ticked, the size Memory chosen, into the queue.
+        video.click(); need(a.staticTexts["sum"]); XCTAssertFalse(add.isEnabled)
+        let memory = a.buttons["size-memory"]; need(memory); memory.click()
+        on(add); add.click()
+        // 3. The new video is made; the first question: show it. The player opens and is closed again.
+        need(a.staticTexts["question-show"], 300); a.buttons["show-yes"].click()
+        let done = a.buttons["player-done"]; need(done); sleep(2); XCTAssertEqual(a.state, .runningForeground); done.click()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+        // 4. The second question: the old one is kept.
+        need(a.staticTexts["question-remove"]); need(a.buttons["remove-yes"]); a.buttons["remove-no"].click()
+        XCTAssertTrue(a.staticTexts["question-remove"].waitForNonExistence(timeout: 10))
+        // 5. On the disk: exactly one new video, smaller than the old one, and both old ones are still there.
+        let new = files(made).subtracting(before)
+        XCTAssertEqual(new.count, 1, "\(new)"); let name = try XCTUnwrap(new.first); XCTAssertTrue(name.hasPrefix("Harbour morning Memory"), name)
+        func bytes(_ p: String) throws -> Int { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: p)[.size] as? Int) }
+        let (small, big) = (try bytes(made + "/" + name), try bytes(demo + "/Harbour morning.mov"))
+        XCTAssertGreaterThan(small, 0); XCTAssertLessThan(small, big); XCTAssertEqual(files(demo), old)
+    }
+    #endif
 }
