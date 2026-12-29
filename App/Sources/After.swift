@@ -206,7 +206,7 @@ extension AppModel {
     func teller(_ places: [Place]) -> [Place: (name: String, from: String, bytes: Int64)] {
         var out: [Place: (name: String, from: String, bytes: Int64)] = [:]
         for p in places {
-            let v = all.first { $0.place == p }
+            let v = item(at: p)
             let name = v.map(title) ?? jobs.first { $0.clips.contains { $0.place == p } }?.baseName ?? "Video"
             var from = "Photos"
             if case .file(_, let path) = p { from = v.map(home) ?? URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent }

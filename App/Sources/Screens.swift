@@ -849,10 +849,10 @@ struct AfterRun: View {
             HStack(spacing: 8) {
                 Thumb(place: p, id: clip?.id ?? "")
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(app.all.first { $0.place == p }.map { app.title($0) } ?? run.first { $0.clips.contains { $0.place == p } }?.name ?? "").font(.body.weight(.semibold)).lineLimit(1)
+                    Text(app.item(at: p).map { app.title($0) } ?? run.first { $0.clips.contains { $0.place == p } }?.name ?? "").font(.body.weight(.semibold)).lineLimit(1)
                     if cut || lapse || only != nil { Text(cut ? "Cut: the ends are only in the old one" : lapse ? "Time-lapse: the whole video is only in the old one" : only ?? "").font(.caption).foregroundStyle(.secondary) }
                 }
-                Spacer(minLength: 2); Text(Words.size(app.all.first { $0.place == p }?.facts.bytes ?? Library.bytes(p))).font(.callout.bold()); Tick(on: !off.contains(p))
+                Spacer(minLength: 2); Text(Words.size(app.item(at: p)?.facts.bytes ?? Library.bytes(p))).font(.callout.bold()); Tick(on: !off.contains(p))
             }.card(5).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("old-row")
     }

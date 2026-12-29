@@ -315,11 +315,35 @@ final class AppModel {
         }
     }
 
+    /// 0.9 (big library): while several of the three lists change in one go, the whole is worked out once, at the end.
+    @ObservationIgnored private var indexHeld = false
+    /// 0.9: videos that arrive in portions (500 from Photos, or every half second on the Mac) are worked in at most once a second.
+    /// With 20 000 videos every portion used to work the whole list through again: 40 times, over 8 seconds in all.
+    @ObservationIgnored private var indexedAt = Date.distantPast
+    @ObservationIgnored private var indexOwed = false
+    /// A portion arrived: `change` puts it into its list. The last portion of a look never comes this way, so it always counts at once.
+    private func portion(_ change: () -> Void) {
+        if Date().timeIntervalSince(indexedAt) >= 1 { change(); return }
+        indexHeld = true; change(); indexHeld = false
+        guard !indexOwed else { return }
+        indexOwed = true
+        // Should no further portion come for a while (a slow disk), what arrived is still listed a second later.
+        Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(1)); guard let self, self.indexOwed else { return }; self.reindex() }
+    }
+    /// Where each video lies, for the rows that know only the place (old videos to remove, removed ones).
+    @ObservationIgnored private var byPlace: [String: VideoItem] = [:]
+    func item(at p: Place) -> VideoItem? { byPlace[p.key] }
+    /// For the big-library check (`-many`): a portion as the real looks hand it in.
+    func arrive(_ change: () -> Void) { portion(change) }
+
     /// The videos changed: everything that is worked out from all of them together, once.
     private func reindex() {
+        if indexHeld { return }
+        indexedAt = Date(); indexOwed = false
         let added = Set(fileItems.map(\.id))
         all = fileItems + macItems.filter { !added.contains($0.id) } + photoItems
         index = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        byPlace = Dictionary(all.map { ($0.place.key, $0) }, uniquingKeysWith: { a, _ in a })
         // The smaller copies this app made: the video says so itself, or it was noted here when it was made.
         // Only a noted video that is still there counts; and what a Photos video says itself goes before its name.
         // A file says it itself (its caption line is always read), so the note is asked for Photos videos only:
@@ -515,6 +539,8 @@ final class AppModel {
     private(set) var twinBusy: String?
     /// Removed videos leave the lists at once, and no card offers them again.
     func forget(_ gone: [Place]) {
+        // 0.9 (big library): asked from a table, and the list worked out once. With 20 000 videos, 200 leaving took over 2 seconds.
+        let gone = Set(gone)
         for i in jobs.indices {
             let mine = jobs[i].clips.map(\.place).filter { gone.contains($0) && jobs[i].oldGone?.contains($0) != true }
             if !mine.isEmpty { jobs[i].oldGone = (jobs[i].oldGone ?? []) + mine }
@@ -522,7 +548,9 @@ final class AppModel {
         #if os(macOS)
         macGone.formUnion(macItems.filter { gone.contains($0.place) }.map(\.id))
         #endif
+        indexHeld = true
         fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
+        indexHeld = false; reindex()
         tidySelection()
     }
     #if os(macOS)
@@ -551,7 +579,7 @@ final class AppModel {
     #endif
     /// An album as filter: its videos are read once, when it is chosen.
     func pick(album a: Album?) { albumIDs = a.map { Library.albumVideos($0.id) } ?? []; finding.album = a; relist() }
-    /// "Torremolinos · 20 – 27 Dec 2026"; without a name while Apple has not been asked, or does not know the place.
+    /// "Lisbon · 20 – 27 Dec 2026"; without a name while Apple has not been asked, or does not know the place.
     func word(_ t: Find.Trip) -> String {
         let cal = Calendar.current, same = cal.isDate(t.from, inSameDayAs: t.to)
         let days = same ? t.from.formatted(.dateTime.day().month(.abbreviated).year()) : (t.from..<t.to).formatted(.interval.day().month(.abbreviated).year())
@@ -706,7 +734,7 @@ final class AppModel {
         loader = Task.detached(priority: .userInitiated) { [weak self] in
             await Library.photos { items, over in
                 guard let self else { return }
-                if over { self.photoItems = items } else if first { self.photoItems += items }
+                if over { self.photoItems = items } else if first { self.portion { self.photoItems += items } }
                 if over {
                     self.loading = false; self.photosRead = true
                     self.tidySelection()
@@ -781,7 +809,7 @@ final class AppModel {
                 guard let self, !Task.isCancelled else { return }
                 let items = items.filter { !Library.isKept($0.place) }
                 if over { self.macLeft = left; self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.macReadOnce = true; self.tidySelection(); self.reindex() }
-                else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.macItems += new } }
+                else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.portion { self.macItems += new } } }
             }
         }
     }

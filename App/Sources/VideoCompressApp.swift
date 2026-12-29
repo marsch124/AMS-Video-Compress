@@ -187,6 +187,8 @@ struct RootView: View {
     private func demo() async {
         guard let d = LaunchArg.value("-demo") else { return }
         await app.add(files: [URL(fileURLWithPath: d)])
+        // `-many:<number>` (0.9): the list with that many invented videos, timed.
+        if let n = LaunchArg.value("-many").flatMap(Int.init) { app.many(n) }
         app.selected = Array(app.shown.prefix(3).map(\.id)); app.focus = app.selected.first
         if LaunchArg.has("-thirty") { app.thirty = true }
         // 0.8, `-turn:<quarters>` and `-fast:<speed>`: the video in front is turned, or a time-lapse.
