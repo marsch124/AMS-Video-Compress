@@ -91,7 +91,9 @@ public enum History {
         guard j.state == .done, let made = j.made else { return list }
         var list = list
         let was = list.lazy.flatMap(\.videos).first { $0.id == j.id }
-        let v = PastVideo(id: j.id, name: j.name, word: j.choice.rawValue, oldBytes: j.oldBytes, newBytes: j.newBytes, made: made, olds: j.clips.map(\.place),
+        // (0.8: a time-lapse counts with its share of the old weight, as a cut video does: its old video stays, so the
+        // month's "saved" must not count the whole of it.)
+        let v = PastVideo(id: j.id, name: j.name, word: j.choice.rawValue, oldBytes: j.oldBytes / Int64(max(1, j.fast ?? 1)), newBytes: j.newBytes, made: made, olds: j.clips.map(\.place),
                           oldRemoved: was?.oldRemoved, second: j.second ?? was?.second, test: j.test)
         if let r = list.firstIndex(where: { $0.videos.contains { $0.id == j.id } }) {
             if let i = list[r].videos.firstIndex(where: { $0.id == j.id }) { list[r].videos[i] = v }

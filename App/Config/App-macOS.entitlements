@@ -9,9 +9,10 @@
 	<key>com.apple.security.files.bookmarks.app-scope</key><true/>
 	<key>com.apple.security.assets.movies.read-write</key><true/>
 	<key>com.apple.security.personal-information.photos-library</key><true/>
-	<!-- The keyword on a new video in Photos: only Photos itself can set one, so the app asks it by script. -->
+	<!-- The keyword on a new video in Photos: only Photos itself can set one, so the app asks it by script.
+	     0.8: the comment of a new file that Get Info shows: only the Finder can set it. -->
 	<key>com.apple.security.automation.apple-events</key><true/>
 	<key>com.apple.security.scripting-targets</key><dict><key>com.apple.Photos</key><array><string>com.apple.Photos.library.read-write</string><string>com.apple.Photos.spotlight</string></array></dict>
-	<key>com.apple.security.temporary-exception.apple-events</key><array><string>com.apple.Photos</string><string>com.apple.photos</string></array>
+	<key>com.apple.security.temporary-exception.apple-events</key><array><string>com.apple.Photos</string><string>com.apple.photos</string><string>com.apple.finder</string></array>
 	<key>com.apple.security.application-groups</key><array><string>D24ENP83QQ.group.com.schabbauer.AMSVideoCompress</string></array>
 </dict></plist>

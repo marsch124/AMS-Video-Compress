@@ -8,7 +8,12 @@ import VideoEngine
 import UIKit
 #endif
 
-struct Edit: Equatable { var name: String?; var tags: [String] = []; var from: Double = 0; var to: Double? }
+struct Edit: Equatable {
+    var name: String?; var tags: [String] = []; var from: Double = 0; var to: Double?
+    /// 0.8: quarter turns to the right (0 to 3), and how many times as fast it runs (1 = normal, a time-lapse is 2, 4 or 8).
+    var turn = 0
+    var fast = 1
+}
 
 /// What the list shows and in what order (0.5). Kept from one start of the app to the next since 0.6.
 struct Finding: Equatable, Codable {
@@ -28,7 +33,7 @@ struct Finding: Equatable, Codable {
 
 @MainActor @Observable
 final class AppModel {
-    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept, history, nameRun(UUID), compareJob(UUID); var id: String { switch self { case .history: "history"; case .nameRun(let i): "r" + i.uuidString; case .compareJob(let i): "c" + i.uuidString; case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept, history, nameRun(UUID), compareJob(UUID), look(String), keys; var id: String { switch self { case .look(let i): "l" + i; case .keys: "keys"; case .history: "history"; case .nameRun(let i): "r" + i.uuidString; case .compareJob(let i): "c" + i.uuidString; case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
 
     var photoItems: [VideoItem] = [] { didSet { reindex() } }
     var fileItems: [VideoItem] = [] { didSet { reindex() } }
@@ -95,6 +100,12 @@ final class AppModel {
     var noticeWhenDone = AppModel.setting("notice", true, nil) { didSet { AppModel.keep("notice", noticeWhenDone); if noticeWhenDone, !AppModel.isDemo { Notice.ask() } } }
     /// Mac: old files that are removed wait 30 days in the app before they go to the Trash.
     var keepOld = AppModel.setting("keepOld", true, "-keepold") { didSet { AppModel.keep("keepOld", keepOld) } }
+    /// 0.8, Mac. A new file goes into the folder of its old video (when the app may write there), not into the folder for new files.
+    var besideOld = AppModel.setting("besideOld", false, "-beside") { didSet { AppModel.keep("besideOld", besideOld) } }
+    /// 0.8, Mac. Every new file gets the Finder tag "Compressed".
+    var tagNew = AppModel.setting("finderTag", true, "-tag") { didSet { AppModel.keep("finderTag", tagNew) } }
+    /// 0.8, Mac. Every new file gets the app's line as its Finder comment.
+    var commentNew = AppModel.setting("finderComment", true, "-comment") { didSet { AppModel.keep("finderComment", commentNew) } }
     private static func setting(_ key: String, _ normal: Bool, _ word: String?) -> Bool {
         LaunchArg.has("-demo") ? (word.map(LaunchArg.has) ?? normal) : (UserDefaults.standard.object(forKey: key) as? Bool) ?? normal
     }
@@ -108,7 +119,10 @@ final class AppModel {
 
     // After the run (0.7). What these do is in After.swift.
     /// Every run that made a video, newest first (42).
-    var history: [Past] = AppModel.isDemo ? [] : Library.historyList()
+    /// 0.8: read away from the screen at the start (a long history held the first picture up); see `changeHistory`.
+    var history: [Past] = []
+    /// What was to be written into the history before it was read; nil once it is read.
+    @ObservationIgnored var historyWaits: [([Past]) -> [Past]]? = AppModel.isDemo ? nil : []
     /// Which new videos of the history are still where they were saved; nil until the page has looked.
     var historyThere: Set<UUID>?
     /// New videos of the history of which the app cannot tell now whether they are there (Photos may not be asked, a disk is away).
@@ -121,6 +135,17 @@ final class AppModel {
     var secondOwed: [SecondOwed] = AppModel.isDemo ? [] : Library.owedList()
     var secondBusy: UUID?
     var secondFault: String?
+    /// 0.8: the folder or disk for second copies is not there now: one line at the top of the queue says so.
+    var secondAway = false
+    /// The video the arrow keys and the space bar act on (Mac, 0.8).
+    var cursor: String?
+    /// The cursor was last moved by the arrow keys: only then the list draws its frame (a click or a tap leaves none).
+    var cursorByKeys = false
+    /// The still picture that is being saved just now (the button shows it), and what was last saved.
+    var stillBusy = false
+    var stillSaved: String?
+    /// The newest model, for what reaches the app from outside its windows (the Finder's right-click, 0.8).
+    @ObservationIgnored static weak var current: AppModel?
     @ObservationIgnored var secondTask: Task<Void, Never>?
     @ObservationIgnored var secondSwept = false
     /// Counted up when a day may have passed, so the card of a run that waited a week comes back (47).
@@ -189,6 +214,7 @@ final class AppModel {
         settleSecond()
         cloud?.synchronize(); readCloud()
         readPhotoFacts(); checkMade(now: true)
+        loadHistory(); AppModel.current = self
     }
 
     // MARK: The list
@@ -444,7 +470,7 @@ final class AppModel {
         guard !gone.isEmpty else { message = "Nothing was removed."; return }
         count(Totals(bytes: bytes, videos: 1))
         noteGone(took, who); forget(gone); refreshKept()
-        history = History.removed(history, gone, day: Date()); Library.keep(history: history)
+        changeHistory { History.removed($0, gone, day: Date()) }
     }
     /// 0.7, "Back to the new videos" at the question about the old ones: the card shows the new videos with their buttons again.
     func lookAgain(_ run: [Job]) {
@@ -476,7 +502,7 @@ final class AppModel {
     func putBack(_ k: KeptOld) -> String? {
         do {
             let u = try Library.putBack(k); putBackIDs.insert(k.id); refreshKept(); macRead = .distantPast; lookThroughMac()
-            if !k.from.isEmpty { history = History.back(history, [.file(bookmark: Data(), path: k.from)]); Library.keep(history: history) }
+            if !k.from.isEmpty { let from = k.from; changeHistory { History.back($0, [.file(bookmark: Data(), path: from)]) } }
             let was = URL(fileURLWithPath: k.from).deletingLastPathComponent().path
             return k.from.isEmpty || u.deletingLastPathComponent().path != was ? "Its old folder could not be used. “\(u.lastPathComponent)” is now in the folder \(u.deletingLastPathComponent().lastPathComponent)." : nil
         } catch { return "“\(k.name)” could not be put back. \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)" }
@@ -538,7 +564,7 @@ final class AppModel {
         made.removeAll { $0.new == place }
         var weight: [String: Int64] = [:]
         for v in all { weight[v.place.key] = v.facts.bytes }
-        let cut = j.clips.contains { $0.from > 0 || $0.to != nil }
+        let cut = j.isPartOnly
         made.append(Made(old: j.clips.map(\.place.key), new: place, word: j.choice.word + (j.clips.count > 1 ? " (joined)" : ""),
                          oldBytes: j.clips.map { c in weight[c.place.key].flatMap { $0 > 0 ? $0 : nil } ?? Library.bytes(c.place) }, newBytes: Library.bytes(place), whole: !cut))
         madeThere.insert(place.key); Library.keep(made: made); reindex()
@@ -808,7 +834,7 @@ final class AppModel {
         Inbox.dropCopy(path, in: Library.shared); fileItems.removeAll { $0.id == v.id }; tidySelection()
     }
 
-    func add(files urls: [URL]) async {
+    func add(files urls: [URL], tick: Bool = true) async {
         var found: [URL] = []
         for u in urls {
             let held = u.startAccessingSecurityScopedResource()
@@ -827,7 +853,7 @@ final class AppModel {
             if have.insert(id).inserted { if let v = await Library.item(file: u) { new.append(v) } else { bad += 1; continue } }
         }
         let there = Set(fileItems.map(\.id)); fileItems += new.filter { !there.contains($0.id) }
-        if found.count <= 20 { for u in found { let id = "file:" + u.path; if let v = item(id), v.special == nil, !selected.contains(id) { selected.append(id); focus = id } } }
+        if tick, found.count <= 20 { for u in found { let id = "file:" + u.path; if let v = item(id), v.special == nil, !selected.contains(id) { selected.append(id); focus = id } } }
         if bad > 0 { message = bad == 1 ? "One file could not be read as a video." : "\(bad) files could not be read as videos." }
         else if found.isEmpty { message = "There are no videos in that folder." }
     }
@@ -887,12 +913,31 @@ final class AppModel {
 
     /// The whole video with what the app has learned about it (the rate of a Photos video).
     func known(_ v: VideoItem) -> VideoFacts { var f = v.facts; if let r = rates[v.id] { f.fps = r }; return f }
-    func facts(_ v: VideoItem) -> VideoFacts {
+    func facts(_ v: VideoItem) -> VideoFacts { readFacts(v).fast(edits[v.id]?.fast) }
+    /// The part of the old video that is read: cut, at its own speed. This is the old weight a job carries: the engine
+    /// counts the speed of a time-lapse itself, and a joined video has no time-lapse.
+    func readFacts(_ v: VideoItem) -> VideoFacts {
         let f = known(v)
         guard let e = edits[v.id] else { return f }
         return f.cut(to: (e.to ?? f.seconds) - e.from)
     }
-    func plan(_ v: VideoItem, _ c: SizeChoice, thirty t: Bool? = nil) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !(clip(v).from > 0 || clip(v).to != nil), thirty: t ?? thirty) }
+    /// 0.8: cut, turned or a time-lapse: made also when nothing is won.
+    func isEdited(_ v: VideoItem) -> Bool { clip(v).from > 0 || clip(v).to != nil || turn(v) != nil || fast(v) != nil }
+    /// Quarter turns to the right and the speed of a time-lapse for this video; nil = as it is.
+    func turn(_ v: VideoItem) -> Int? { let t = Edits.turns(edits[v.id]?.turn ?? 0); return t == 0 ? nil : t }
+    func fast(_ v: VideoItem) -> Int? { let f = edits[v.id]?.fast ?? 1; return f > 1 ? f : nil }
+    /// The speeds a time-lapse of this video may have: at least two seconds must be left of the kept part.
+    func speeds(_ v: VideoItem) -> [Int] { let k = known(v), e = edits[v.id]; return Edits.speeds(for: (e?.to ?? k.seconds) - (e?.from ?? 0)) }
+    /// One quarter turn to the right.
+    func turnRight(_ id: String) { var e = edits[id] ?? Edit(); e.turn = Edits.turns(e.turn + 1); edits[id] = e }
+    func setFast(_ id: String, _ speed: Int) { var e = edits[id] ?? Edit(); e.fast = max(1, speed); edits[id] = e }
+    /// "turned right · 4× time-lapse, 0:30 without sound" for this video; "" when it is as it was.
+    func editWords(_ v: VideoItem) -> String {
+        var w = [Edits.turnWord(turn(v))]
+        if let f = fast(v) { w.append("\(Edits.fastWord(f)), \(Words.time(facts(v).seconds)) without sound") }
+        return w.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    func plan(_ v: VideoItem, _ c: SizeChoice, thirty t: Bool? = nil) -> Result<Plan, PlanError> { Rules.plan(facts(v), c, limitMB: Double(limitMB), mustBeSmaller: !isEdited(v), thirty: t ?? thirty) }
     func total(_ c: SizeChoice) -> Int64 { picked.reduce(0) { $0 + ((try? plan($1, c).get().bytes) ?? 0) } }
     var oldTotal: Int64 { picked.reduce(0) { $0 + $1.facts.bytes } }
     /// Two ticked sizes that give the same video count once: only one of them is made.
@@ -924,35 +969,99 @@ final class AppModel {
     func clip(_ v: VideoItem) -> Clip { Clip(id: v.id, place: v.place, from: edits[v.id]?.from ?? 0, to: edits[v.id]?.to) }
 
     func addToQueue() {
-        let run = UUID(); var new: [Job] = [], left = 0, same = 0
-        for v in picked { var before: [Plan] = []; for c in SizeChoice.allCases where sizes.contains(c) {
-            guard case .success(let p) = plan(v, c) else { left += 1; continue }
-            // Two sizes that come out the same: once is enough.
-            if before.contains(p) { same += 1; continue }; before.append(p)
-            new.append(Job(run: run, clips: [clip(v)], name: name(title(v), c), tags: edits[v.id]?.tags ?? [], choice: c, limitMB: limitMB, oldBytes: facts(v).bytes, planBytes: p.bytes))
-            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p); new[new.count - 1].thirty = thirty; new[new.count - 1].seconds = facts(v).seconds
-        } }
+        let (new, left, same) = newJobs(for: picked, sizes: sizes)
         guard !new.isEmpty else { return }
         put(new)
         if left > 0 { message = "\(left) \(left == 1 ? "copy was" : "copies were") left out: already small enough, or the limit is too low." }
         else if same > 0 { message = "\(same) \(same == 1 ? "copy was" : "copies were") left out: both sizes would give the same video." }
     }
+    /// The jobs for these videos in these sizes, as one run; and how many copies were left out (nothing to win, or twice the same video).
+    private func newJobs(for videos: [VideoItem], sizes: Set<SizeChoice>) -> (jobs: [Job], left: Int, same: Int) {
+        let run = UUID(); var new: [Job] = [], left = 0, same = 0
+        for v in videos { var before: [Plan] = []; for c in SizeChoice.allCases where sizes.contains(c) {
+            guard case .success(let p) = plan(v, c) else { left += 1; continue }
+            // Two sizes that come out the same: once is enough.
+            if before.contains(p) { same += 1; continue }; before.append(p)
+            new.append(Job(run: run, clips: [clip(v)], name: name(title(v), c), tags: edits[v.id]?.tags ?? [], choice: c, limitMB: limitMB, oldBytes: readFacts(v).bytes, planBytes: p.bytes))
+            let n = new.count - 1
+            new[n].before = format(v); new[n].after = after(p, turn(v), fast(v)); new[n].thirty = thirty; new[n].turn = turn(v); new[n].fast = fast(v)
+            // (For "time left" a time-lapse counts with the length that is read, not the short one that is written.)
+            new[n].seconds = facts(v).seconds * Double(fast(v) ?? 1)
+        } }
+        return (new, left, same)
+    }
+    /// What a new video will be, with its turn and speed: "Full HD · HEVC · MOV · turned right".
+    private func after(_ p: Plan?, _ turn: Int?, _ fast: Int?) -> String { [Words.newFormat(p), Edits.words(turn: turn, fast: fast)].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// 0.8, the Finder's right-click "Make Video Smaller": these files (and the videos in these folders) go into the queue
+    /// in this size at once; with no size they are ticked in the list, so the size is chosen in the app.
+    /// What is ticked in the window stays as it is.
+    func take(fromFinder urls: [URL], size: SizeChoice?) async {
+        await add(files: urls, tick: size == nil)
+        let sent = fileItems.filter { v in
+            guard case .file(_, let p) = v.place else { return false }
+            return urls.contains { p == $0.path || p.hasPrefix($0.path + "/") }
+        }.filter { $0.special == nil }
+        guard let size else {
+            tab = 0
+            // (More than 20 are not ticked for him: the list shows them all, without search or filter, and this says so.)
+            clearFinding()
+            if !sent.isEmpty, message == nil, !sent.contains(where: { selected.contains($0.id) }) { message = "\(sent.count) videos from the Finder are in the list. Tick the ones to make smaller." }
+            return
+        }
+        // As "Tick all": not a smaller copy of this app, not a video that has one already, the same video only once;
+        // and not one that waits or runs in this size already (the right-click chosen twice).
+        let busy = Set((running + waiting).filter { $0.choice == size && $0.test != true && $0.clips.count == 1 }.flatMap { $0.clips.map(\.id) })
+        var seen = busy
+        let mine = sent.filter { v in
+            guard !oursIDs.contains(v.id), copyOf[v.id] == nil, !busy.contains(v.id) else { return false }
+            if let t = twinOf[v.id] { if !seen.isDisjoint(with: t) { return false }; seen.insert(v.id) }
+            return true
+        }
+        let (new, left, _) = newJobs(for: mine, sizes: [size])
+        if !new.isEmpty { jobs += new; askForNotices(); go() }
+        if sent.isEmpty { message = "The Finder sent no video the app can make smaller." }
+        else if mine.isEmpty { message = "Nothing went into the queue: \(sent.count == 1 ? "the video is" : "the videos are") a smaller copy, or made smaller already, or waiting in \(size.word)." }
+        else if new.isEmpty { message = "Nothing went into the queue: \(mine.count == 1 ? "the video is" : "the videos are") already small enough for \(size.word)." }
+        else if left > 0 || mine.count < sent.count {
+            let out = left + sent.count - mine.count
+            message = "\(out) of \(sent.count) videos stayed out of the queue: a smaller copy, made smaller already, waiting, or small enough for \(size.word)."
+        }
+    }
     private func name(_ base: String, _ c: SizeChoice) -> String { "\(base) \(c.word)" }
+
+    /// 0.8: the picture at this moment of the video, saved as a photo: a Photos video gets it in Photos, with its date and
+    /// place; a file gets a HEIC file in the folder for new files. Turned the way the video is turned here.
+    func saveStill(_ v: VideoItem, at seconds: Double, turn: Int? = nil) async {
+        guard !stillBusy else { return }
+        stillBusy = true; defer { stillBusy = false }
+        do {
+            let o = try await Library.open(v.place)
+            let picture = try await Compressor.still(o.asset, at: seconds, turn: turn ?? self.turn(v) ?? 0)
+            let made = await Compressor.madeAt(o.asset)
+            let date = (v.date ?? made).map { $0.addingTimeInterval(seconds) }
+            let spot = v.coordinate.map { (lat: $0.latitude, lon: $0.longitude) }
+            let place = spot == nil ? await Compressor.coordinate(o.asset) : spot
+            stillSaved = try await Library.save(still: picture, of: v.place, name: Edits.stillName(title(v), at: seconds), date: date, place: place)
+        } catch { message = "The still picture could not be saved: " + ((error as? LocalizedError)?.errorDescription ?? error.localizedDescription) }
+    }
     /// A new name and tags for a video in the queue: for every size of it that is not saved yet.
     func rename(_ id: UUID, _ base: String, tags: [String]) { rename([(id, base, tags)]) }
     /// 0.7: several videos at once (one name for a whole run). `tags` nil = each video keeps its tags.
     /// The saved ones are renamed together, so Photos asks once for all of them.
     func rename(_ all: [(id: UUID, base: String, tags: [String]?)]) {
         var todo: [(ids: [UUID], base: String, tags: [String]?)] = [], tooLate = false
+        // 0.8: the queue is written down once for all of them, not once for every video (hundreds took a while).
+        var now = jobs
         for x in all {
-            let done = Queue.saved(jobs, x.id, saving: saving)
-            let group = Queue.groups(jobs).first { $0.contains { $0.id == x.id } } ?? []
-            let r = Queue.rename(jobs, x.id, to: x.base, tags: x.tags ?? (group.isEmpty ? [] : Queue.leader(group).tags), saving: saving) { $0.word }
-            jobs = r.jobs
+            let done = Queue.saved(now, x.id, saving: saving)
+            let group = Queue.groups(now).first { $0.contains { $0.id == x.id } } ?? []
+            let r = Queue.rename(now, x.id, to: x.base, tags: x.tags ?? (group.isEmpty ? [] : Queue.leader(group).tags), saving: saving) { $0.word }
+            now = r.jobs
             // Finished and being written to its place in this very moment: too late for now.
             if r.late > done.count { tooLate = true }
             if !done.isEmpty { todo.append((done.map(\.id), x.base, x.tags)); for j in done where lastKnown[j.id] == nil { lastKnown[j.id] = j } }
         }
+        if now != jobs { jobs = now }
         if tooLate { late = "One size is being saved just now, under the old name. Give the name once more when it is done." }
         guard !todo.isEmpty else { return }
         // One after the other: a second name given quickly must find what the first one left, not save the same video twice.
@@ -1085,11 +1194,16 @@ final class AppModel {
     private var saving = Set<UUID>()
 
     func addJoined(_ order: [VideoItem], name n: String) {
-        let run = UUID(); let old = order.reduce(Int64(0)) { $0 + facts($1).bytes }
+        // (Turn and time-lapse are for one video: a joined one is counted, and made, without them.)
+        let run = UUID(); let old = order.reduce(Int64(0)) { $0 + readFacts($1).bytes }
+        let planned = { (v: VideoItem, c: SizeChoice) -> Int64 in
+            let cut = self.clip(v).from > 0 || self.clip(v).to != nil
+            return (try? Rules.plan(self.readFacts(v), c, limitMB: Double(self.limitMB), mustBeSmaller: !cut, thirty: false).get().bytes) ?? self.readFacts(v).bytes
+        }
         var tags: [String] = []; for v in order { for t in edits[v.id]?.tags ?? [] where !tags.contains(t) { tags.append(t) } }
         let new = SizeChoice.allCases.filter(sizes.contains).map { c in
-            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c, thirty: false).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
-        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); j.seconds = order.reduce(0) { $0 + facts($1).seconds }; return j }   // joined videos keep all pictures: their rates may differ
+            Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + planned($1, c) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
+        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); j.seconds = order.reduce(0) { $0 + readFacts($1).seconds }; return j }   // joined videos keep all pictures: their rates may differ
         put(new)
     }
     private func put(_ new: [Job]) {
@@ -1108,15 +1222,15 @@ final class AppModel {
     /// True when it went into the queue.
     @discardableResult func addTestMinute() -> Bool {
         guard let v = focus.flatMap(item), v.special == nil, let piece = Trust.testPiece(from: clip(v).from, to: clip(v).to ?? known(v).seconds) else { return false }
-        let run = UUID(), whole = facts(v), part = known(v).cut(to: Trust.testSeconds)
+        let run = UUID(), whole = readFacts(v), part = known(v).cut(to: Trust.testSeconds).fast(fast(v))
         // "Under": the minute gets its share of the limit, so it looks the way the whole video will.
         let share = Double(limitMB) * Trust.testSeconds / max(whole.seconds, Trust.testSeconds)
         var new: [Job] = [], before: [Plan] = []
         for c in SizeChoice.allCases where sizes.contains(c) {
             guard case .success(let p) = Rules.plan(part, c, limitMB: c == .under ? share : Double(limitMB), mustBeSmaller: false, thirty: thirty), !before.contains(p) else { continue }
             before.append(p)
-            var j = Job(run: run, clips: [Clip(id: v.id, place: v.place, from: piece.from, to: piece.to)], name: name(title(v) + " test", c), tags: [], choice: c, limitMB: limitMB, oldBytes: part.bytes, planBytes: p.bytes)
-            j.before = format(v); j.after = Words.newFormat(p); j.thirty = thirty; j.seconds = Trust.testSeconds; j.test = true
+            var j = Job(run: run, clips: [Clip(id: v.id, place: v.place, from: piece.from, to: piece.to)], name: name(title(v) + " test", c), tags: [], choice: c, limitMB: limitMB, oldBytes: known(v).cut(to: Trust.testSeconds).bytes, planBytes: p.bytes)
+            j.before = format(v); j.after = after(p, turn(v), fast(v)); j.thirty = thirty; j.seconds = Trust.testSeconds; j.test = true; j.turn = turn(v); j.fast = fast(v)
             if c == .under { j.limit = share }
             new.append(j)
         }
@@ -1340,7 +1454,7 @@ final class AppModel {
                 indexSoon()
                 let f = format(v); set(j.id) { $0.before = f }
             }
-            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: j.limit ?? Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined, thirty: j.thirty ?? false) { p in
+            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: j.limit ?? Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isEdited, thirty: j.thirty ?? false, turn: j.turn ?? 0, fast: j.fast ?? 1) { p in
                 Task { @MainActor in if self.handles[j.id] === h { self.moved(j.id, p) } }
             }
             withExtendedLifetime(held) {}
@@ -1355,13 +1469,15 @@ final class AppModel {
                     rates[j.clips[0].id] = was
                     if j.thirty == true, f.fps > 0 { fewer = Words.fewer(Int((was / f.fps).rounded())) }
                 }
-                set(j.id) { $0.after = [Words.format(f), fewer].filter { !$0.isEmpty }.joined(separator: " · ") }
+                set(j.id) { $0.after = [Words.format(f), fewer, Edits.words(turn: j.turn, fast: j.fast)].filter { !$0.isEmpty }.joined(separator: " · ") }
             }
             // 0.6: what the new video kept of the old one (date, place, length), and how much of its detail, read from the two videos.
             var long = 0.0
             for p in pieces { if let r = p.range { long += r.duration.seconds } else { long += (try? await p.asset.load(.duration).seconds) ?? 0 } }
-            var kept = await Compressor.kept(old: pieces[0].asset, new: new, seconds: long)
-            if pieces.count == 1 { kept.detail = await Compressor.detailKept(old: pieces[0].asset, new: new, from: pieces[0].range?.start.seconds ?? 0, seconds: long) }
+            // 0.8: a time-lapse is as many times shorter; a turned picture is not measured against the one that lies as it did.
+            let speed = Double(pieces.count == 1 ? max(1, j.fast ?? 1) : 1)
+            var kept = await Compressor.kept(old: pieces[0].asset, new: new, seconds: long / speed)
+            if pieces.count == 1, Edits.turns(j.turn ?? 0) == 0 { kept.detail = await Compressor.detailKept(old: pieces[0].asset, new: new, from: pieces[0].range?.start.seconds ?? 0, seconds: long, speed: speed) }
             // One video is saved at a time: two that end together under the same name would both find that name free.
             while savingNow { try? await Task.sleep(for: .milliseconds(100)) }
             savingNow = true; defer { savingNow = false }
@@ -1369,7 +1485,8 @@ final class AppModel {
             guard jobs.first(where: { $0.id == j.id })?.state == .running else { throw EngineError.stopped }
             // The name may have been changed since it was started.
             saving.insert(j.id); defer { saving.remove(j.id) }
-            let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)
+            let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j, way: Library.SaveWay(beside: besideOld, tag: tagNew))
+            if commentNew { Library.comment(made, Words.comment(j.choice.word, old: j.oldBytes, new: bytes, day: Date())) }
             // Date and place count as Photos or the Finder shows them for the saved video.
             let seen = Library.keptWhereSaved(made, old: j.clips[0].place)
             if seen.photos { kept.date = seen.date; kept.place = seen.place } else if let d = seen.date { kept.date = d && kept.date != false }
@@ -1447,7 +1564,7 @@ final class AppModel {
         let took = await Library.removeTelling(places, keep: keepOld), gone = took.map(\.place)
         if gone.isEmpty { message = "Nothing was removed."; return }
         noteGone(took, who)
-        history = History.removed(history, gone, day: Date()); Library.keep(history: history)
+        changeHistory { History.removed($0, gone, day: Date()) }
         let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
         let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes + ($1.siblings ?? 0) }
         count(Totals(bytes: max(0, old - new), videos: gone.count))

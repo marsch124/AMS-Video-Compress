@@ -26,6 +26,9 @@ final class CompareModel {
     var fault: String?
     var strip: [CGImage] = []
     var ratio: CGFloat = 16 / 9
+    /// 0.8: quarter turns to the right and the speed of a time-lapse, as they are set on this page; taken over by "Use".
+    var turn: Int
+    var fast: Int
     private var open: OpenVideo?
     private var made: [String: URL] = [:]
     private var job: Task<Void, Never>?
@@ -39,6 +42,7 @@ final class CompareModel {
     private let thirty: Bool
     init(_ v: VideoItem, edit: Edit?, choice: SizeChoice, limitMB: Int, thirty: Bool = false) {
         self.thirty = thirty
+        turn = Edits.turns(edit?.turn ?? 0); fast = max(1, edit?.fast ?? 1)
         item = v; self.choice = choice; first = choice; seconds = v.facts.seconds; from = edit?.from ?? 0; to = edit?.to ?? v.facts.seconds; self.limitMB = limitMB; facts = v.facts
         at = max(from, min(v.facts.seconds * 0.35, max(from, to - CompareModel.length)))
         for p in [old, new] { p.automaticallyWaitsToMinimizeStalling = false; p.actionAtItemEnd = .pause }
@@ -117,20 +121,49 @@ final class CompareModel {
     }
 }
 
+// 0.8: `quarters` shows the picture turned to the right, the way the new video will lie.
 #if os(macOS)
 struct Picture: NSViewRepresentable {
     let player: AVPlayer
-    final class V: NSView { let l = AVPlayerLayer(); override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; l.videoGravity = .resizeAspect; layer?.addSublayer(l) }; required init?(coder: NSCoder) { nil }
-        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); l.frame = bounds; CATransaction.commit() } }
-    func makeNSView(context: Context) -> V { let v = V(); v.l.player = player; return v }
-    func updateNSView(_ v: V, context: Context) {}
+    var quarters = 0
+    final class V: NSView {
+        let l = AVPlayerLayer()
+        var quarters = 0 { didSet { needsLayout = true } }
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; l.videoGravity = .resizeAspect; layer?.addSublayer(l) }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true)
+            let odd = quarters % 2 == 1
+            l.bounds = CGRect(x: 0, y: 0, width: odd ? bounds.height : bounds.width, height: odd ? bounds.width : bounds.height)
+            l.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            // (The Mac counts angles the other way round.)
+            l.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(quarters) * .pi / 2))
+            CATransaction.commit()
+        }
+    }
+    func makeNSView(context: Context) -> V { let v = V(); v.l.player = player; v.quarters = quarters; return v }
+    func updateNSView(_ v: V, context: Context) { if v.quarters != quarters { v.quarters = quarters } }
 }
 #else
 struct Picture: UIViewRepresentable {
     let player: AVPlayer
-    final class V: UIView { override class var layerClass: AnyClass { AVPlayerLayer.self } }
-    func makeUIView(context: Context) -> V { let v = V(); (v.layer as? AVPlayerLayer)?.player = player; (v.layer as? AVPlayerLayer)?.videoGravity = .resizeAspect; return v }
-    func updateUIView(_ v: V, context: Context) {}
+    var quarters = 0
+    final class V: UIView {
+        let l = AVPlayerLayer()
+        var quarters = 0 { didSet { setNeedsLayout() } }
+        override init(frame: CGRect) { super.init(frame: frame); l.videoGravity = .resizeAspect; layer.addSublayer(l) }
+        required init?(coder: NSCoder) { nil }
+        override func layoutSubviews() {
+            super.layoutSubviews(); CATransaction.begin(); CATransaction.setDisableActions(true)
+            let odd = quarters % 2 == 1
+            l.bounds = CGRect(x: 0, y: 0, width: odd ? bounds.height : bounds.width, height: odd ? bounds.width : bounds.height)
+            l.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            l.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(quarters) * .pi / 2))
+            CATransaction.commit()
+        }
+    }
+    func makeUIView(context: Context) -> V { let v = V(); v.l.player = player; v.quarters = quarters; return v }
+    func updateUIView(_ v: V, context: Context) { if v.quarters != quarters { v.quarters = quarters } }
 }
 #endif
 
@@ -150,43 +183,72 @@ struct CompareView: View {
             chips
             pictures
             HStack(spacing: 8) {
-                Button { m.play() } label: { SymbolLabel(m.playing ? "Pause" : "Play", m.playing ? "pause.fill" : "play.fill") }
-                    .buttonStyle(Pill(colour: Look.act, big: true)).disabled(!m.ready).keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("compare-play")
+                Button { m.play() } label: { SymbolLabel(m.playing ? "Pause" : "Play", m.playing ? "pause.fill" : "play.fill", key: "compare-play") }
+                    .buttonStyle(Pill(colour: Look.act, big: true, soft: true)).disabled(!m.ready).keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("compare-play")
                 CutBar(m: m)
             }
+            // 0.8: turn, time-lapse, and the picture the play line stands on as a photo.
+            Flow(gap: 5) { edits }.frame(maxWidth: .infinity, alignment: .leading)
+            if m.fast > 1 { Text("The sample plays at normal speed. The finished video runs \(m.fast) times as fast, \(Words.time((m.to - m.from) / Double(m.fast))) long, without sound.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("compare-fast-note") }
+            if let s = app.stillSaved { HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").imageScale(.large); Text(s).lineLimit(1) }.font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink(Look.green, scheme)).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine).accessibilityIdentifier("still-saved") }
             if !wide { hint }
             foot
         }
-        .padding(10).background(Look.page).boxID("compare-screen")
+        .paper().boxID("compare-screen")
         .task { await m.start() }
+        .onAppear { app.stillSaved = nil }
         .onDisappear { m.close() }
+    }
+    @ViewBuilder private var edits: some View {
+        Button { m.turn = Edits.turns(m.turn + 1) } label: { SymbolLabel(m.turn == 0 ? "Turn" : Edits.turnWord(m.turn).firstBig, "rotate.right.fill") }
+            .buttonStyle(Pill(colour: Look.blue, soft: true, chosen: m.turn == 0 ? nil : true)).help("Turns the picture a quarter to the right with each press").accessibilityIdentifier("compare-turn").accessibilityAddTraits(m.turn == 0 ? [] : .isSelected)
+        let speeds = Edits.speeds(for: m.to - m.from)
+        if !speeds.isEmpty || m.fast > 1 {
+            Menu {
+                if m.fast > 1 { Button("Normal speed") { m.fast = 1 } }
+                ForEach(speeds, id: \.self) { s in Button("\(s)× as fast · \(Words.time((m.to - m.from) / Double(s)))") { m.fast = s } }
+            } label: { HStack(spacing: 5) { Image(systemName: "timelapse").imageScale(.large).frame(height: 16); Text(m.fast > 1 ? Edits.fastWord(m.fast) : "Time-lapse"); Image(systemName: "chevron.down").imageScale(.small) } }
+            .menuStyle(.button).buttonStyle(Pill(colour: Look.violet, soft: true, chosen: m.fast == 1 ? nil : true)).menuIndicator(.hidden).fixedSize().help("The video runs 2, 4 or 8 times as fast, without sound").accessibilityIdentifier("compare-fast")
+        }
+        Button { let at = m.playing ? m.now : m.at; Task { await app.saveStill(m.item, at: at, turn: m.turn) } } label: { SymbolLabel(app.stillBusy ? "Saving…" : "Save still picture", "camera.fill") }
+            .buttonStyle(Pill(colour: Look.green, soft: true)).disabled(app.stillBusy).help("Saves the picture the play line stands on as a photo").accessibilityIdentifier("compare-still")
     }
 
     private var head: some View {
+        // (On a narrow iPhone the name gets its own line: it is not cut for the buttons.)
+        let l = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        return l {
+            Text(app.title(m.item)).font(Look.title).lineLimit(1)
+            if wide { Spacer(minLength: 4) }
+            modes
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private var modes: some View {
         HStack(spacing: 6) {
-            Text(app.title(m.item)).font(.title3.bold()).lineLimit(1)
-            Spacer(minLength: 4)
-            Button { side = false } label: { SymbolLabel("Slide", "rectangle.righthalf.inset.filled") }.buttonStyle(Pill(colour: Look.act, filled: !side)).accessibilityIdentifier("compare-slide")
-            Button { side = true } label: { SymbolLabel(wide ? "Side by side" : "Both", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, filled: side)).accessibilityIdentifier("compare-side")
-            Button { zoom = zoom >= 4 ? 1 : zoom * 2; if zoom == 1 { pan = .zero; panStart = .zero } } label: { SymbolLabel("\(Int(zoom * 100))%", "plus.magnifyingglass") }.buttonStyle(Pill(colour: Look.brown)).accessibilityLabel("Zoom \(Int(zoom * 100)) per cent").accessibilityIdentifier("compare-zoom")
+            Button { side = false } label: { SymbolLabel("Slide", "rectangle.righthalf.inset.filled") }.buttonStyle(Pill(colour: Look.act, chosen: !side)).accessibilityIdentifier("compare-slide")
+            Button { side = true } label: { SymbolLabel(wide ? "Side by side" : "Both", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, chosen: side)).accessibilityIdentifier("compare-side")
+            Button { zoom = zoom >= 4 ? 1 : zoom * 2; if zoom == 1 { pan = .zero; panStart = .zero } } label: { SymbolLabel("\(Int(zoom * 100))%", "plus.magnifyingglass") }.buttonStyle(Pill(colour: Look.brown, soft: true)).accessibilityLabel("Zoom \(Int(zoom * 100)) per cent").accessibilityIdentifier("compare-zoom")
         }
     }
-    private var kept: VideoFacts { app.known(m.item).cut(to: m.to - m.from) }
+    private var kept: VideoFacts { app.known(m.item).cut(to: m.to - m.from).fast(m.fast > 1 ? m.fast : nil) }
+    /// The whole video as it is: only then must the new one be smaller to be worth making.
+    private var untouched: Bool { m.from <= 0 && m.to >= m.seconds - 0.05 && m.turn == 0 && m.fast == 1 }
     private func weight(_ c: SizeChoice) -> String {
-        switch Rules.plan(kept, c, limitMB: Double(app.limitMB), mustBeSmaller: m.from <= 0 && m.to >= m.seconds - 0.05, thirty: app.thirty) { case .success(let p): Words.size(p.bytes); case .failure(let e): e.why == .alreadySmall ? "Small enough" : "Too long" }
+        switch Rules.plan(kept, c, limitMB: Double(app.limitMB), mustBeSmaller: untouched, thirty: app.thirty) { case .success(let p): Words.size(p.bytes); case .failure(let e): e.why == .alreadySmall ? "Small enough" : "Too long" }
     }
     private var chips: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: wide ? 5 : 3), spacing: 6) {
+        // As wide as their words; they wrap.
+        Flow(gap: 5) {
             ForEach(SizeChoice.allCases) { c in
                 let on = m.choice == c
                 Button { m.pick(c) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: c.symbol).font(.system(size: 21, weight: .semibold))
-                        VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB)" : c.word).font(.subheadline.bold()); Text(weight(c)).font(.caption.weight(.semibold)) }.lineLimit(1).minimumScaleFactor(0.8)
-                        Spacer(minLength: 0)
+                        VStack(alignment: .leading, spacing: 0) { Text(c == .under ? "Under \(app.limitMB)" : c.word).font(.subheadline.bold()); Text(weight(c)).font(.caption.weight(.semibold)).monospacedDigit() }.lineLimit(1).fixedSize()
                     }
-                    .foregroundStyle(on ? .white : Look.ink(c.colour, scheme)).padding(.horizontal, 8).padding(.vertical, 5)
-                    .background { let r = RoundedRectangle(cornerRadius: 10, style: .continuous); if on { r.fill(c.colour) } else { r.fill(Look.card); r.strokeBorder(Look.ink(c.colour, scheme), lineWidth: 2) } }
+                    .foregroundStyle(Look.ink(c.colour, scheme)).padding(.horizontal, 8).padding(.vertical, 4)
+                    // (Chosen: a wash and a line in its colour, as on the size cards.)
+                    .background { let r = RoundedRectangle(cornerRadius: 10, style: .continuous); if on { r.fill(Look.card); r.fill(c.colour.opacity(scheme == .dark ? 0.36 : 0.18)); r.strokeBorder(Look.ink(c.colour, scheme), lineWidth: 1.5) } else { r.fill(Look.card); r.strokeBorder(Look.line, lineWidth: 1) } }
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("compare-\(c.rawValue)").accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -206,7 +268,7 @@ struct CompareView: View {
             ZStack {
                 Color.black
                 if side {
-                    let up = !wide && m.ratio > 1
+                    let up = !wide && (m.turn % 2 == 1 ? 1 / m.ratio : m.ratio) > 1
                     let l = up ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 3))
                     l { picture(m.old).overlay(alignment: .topLeading) { oldLabel }; picture(m.new).overlay(alignment: .topTrailing) { newLabel } }
                 } else {
@@ -233,7 +295,7 @@ struct CompareView: View {
         .frame(minHeight: 200)
     }
     private func picture(_ p: AVPlayer) -> some View {
-        Picture(player: p).scaleEffect(zoom).offset(pan).clipped().contentShape(Rectangle())
+        Picture(player: p, quarters: m.turn).scaleEffect(zoom).offset(pan).clipped().contentShape(Rectangle())
             .gesture(DragGesture().onChanged { d in guard zoom > 1 else { return }; pan = CGSize(width: panStart.width + d.translation.width, height: panStart.height + d.translation.height) }.onEnded { _ in panStart = pan })
     }
     private func label(_ s: String, _ c: Color, _ sym: String?) -> some View {
@@ -242,18 +304,21 @@ struct CompareView: View {
     private var oldLabel: some View { label("Old · \(Words.size(kept.bytes))", .black.opacity(0.85), nil) }
     private var newLabel: some View { label("\(m.choice.word) · \(weight(m.choice))", m.choice.colour, m.choice.symbol) }
 
-    private var hint: some View { Heading(word: "Drag the ends to cut", symbol: "scissors", colour: Look.indigo) }
+    /// A hint, not a heading: quiet, in the text type.
+    private var hint: some View { HStack(spacing: 5) { Image(systemName: "scissors"); Text("Drag the ends to cut") }.font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4) }
     private var foot: some View {
         HStack(spacing: 8) {
             if wide { hint } else { Spacer(minLength: 0) }
-            if m.from > 0 || m.to < m.seconds { Button { m.from = 0; m.to = m.seconds } label: { SymbolLabel("Whole", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.indigo, filled: false)) }
-            Button { app.comparing = nil } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false, big: true)).keyboardShortcut(.cancelAction).accessibilityIdentifier("compare-cancel")
-            Button { use() } label: { SymbolLabel("Use \(m.choice.word)", "checkmark") }.buttonStyle(Pill(colour: Look.act, big: true)).keyboardShortcut(.defaultAction).accessibilityIdentifier("compare-use")
+            if m.from > 0 || m.to < m.seconds { Button { m.from = 0; m.to = m.seconds } label: { SymbolLabel("Whole", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.indigo, soft: true)) }
+            Button { app.comparing = nil } label: { SymbolLabel("Cancel", "xmark", key: "compare-cancel") }.buttonStyle(Pill(colour: Look.slate, big: true, soft: true)).keyboardShortcut(.cancelAction).accessibilityIdentifier("compare-cancel")
+            Button { use() } label: { SymbolLabel("Use \(m.choice.word)", "checkmark", key: "compare-use") }.buttonStyle(Pill(colour: Look.act, big: true)).keyboardShortcut(.defaultAction).accessibilityIdentifier("compare-use")
         }
     }
     private func use() {
         var e = app.edits[m.item.id] ?? Edit()
         e.from = m.from; e.to = m.to < m.seconds - 0.05 ? m.to : nil
+        // (A time-lapse that the cut made too short goes back to normal speed.)
+        e.turn = m.turn; e.fast = Edits.speeds(for: m.to - m.from).contains(m.fast) ? m.fast : 1
         app.edits[m.item.id] = e; if !app.sizes.contains(m.choice) { app.sizes.remove(m.first); app.sizes.insert(m.choice) }; app.comparing = nil
     }
 }
@@ -266,7 +331,7 @@ struct CutBar: View {
             GeometryReader { g in
                 let w = g.size.width - 28, x = { (t: Double) in 14 + w * t / max(m.seconds, 0.1) }
                 ZStack(alignment: .leading) {
-                    HStack(spacing: 0) { ForEach(m.strip.indices, id: \.self) { i in Color.clear.overlay { Image(decorative: m.strip[i], scale: 1).resizable().scaledToFill() }.clipped() } }
+                    HStack(spacing: 0) { ForEach(m.strip.indices, id: \.self) { i in Color.clear.overlay { Image(decorative: m.strip[i], scale: 1, orientation: Look.turned(m.turn)).resizable().scaledToFill() }.clipped() } }
                         .frame(width: w, height: 40).background(.gray.opacity(0.3)).padding(.leading, 14).allowsHitTesting(false)
                     Color.black.opacity(0.55).frame(width: max(0, x(m.from) - 14), height: 40).offset(x: 14).allowsHitTesting(false)
                     Color.black.opacity(0.55).frame(width: max(0, 14 + w - x(m.to)), height: 40).offset(x: x(m.to)).allowsHitTesting(false)

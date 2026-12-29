@@ -10,11 +10,15 @@ settings:
     DEVELOPMENT_TEAM: D24ENP83QQ
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.7"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.8"
+    CURRENT_PROJECT_VERSION: "8"
     APP_ID: com.schabbauer.AMSVideoCompress
 packages:
   VideoCore: { path: Core }
+  # The shared All keys window (⇧⌘?), the same in every AMS app; pinned to one commit (1.1.3).
+  AMSKeys:
+    url: https://github.com/marsch124/AMS-Keys
+    revision: 74875a1d3fd24347042692919b0af9a75a13c6a7
 targets:
   AMSVideoCompress:
     type: application
@@ -22,6 +26,7 @@ targets:
     sources: [App/Sources, App/Resources]
     dependencies:
       - package: VideoCore
+      - package: AMSKeys
       - target: AMSVideoCompressShare
     entitlements:
       path: App/Config/App.entitlements
@@ -56,7 +61,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSPhotoLibraryUsageDescription: Shows your videos, saves the smaller copies, and removes old ones only when you say so.
         NSPhotoLibraryAddUsageDescription: Saves the smaller copies in Photos.
-        NSAppleEventsUsageDescription: Adds the keyword “Compressed with AMS Video Compress” to the new videos in Photos.
+        NSAppleEventsUsageDescription: Adds the keyword “Compressed with AMS Video Compress” to the new videos in Photos, and the app’s line to the Finder comment of new files.
         NSDesktopFolderUsageDescription: Lists the videos on your desktop.
         NSDocumentsFolderUsageDescription: Lists the videos in your Documents folder.
         NSDownloadsFolderUsageDescription: Lists the videos in your Downloads folder.
@@ -67,6 +72,38 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
         BGTaskSchedulerPermittedIdentifiers: [com.schabbauer.AMSVideoCompress.queue]
+        # 0.8, Mac: the Finder's right-click › Services on videos and folders (FinderMenu in MacKeys.swift). NSUserData = the size.
+        NSServices:
+          - NSMenuItem: { default: "Make Video Smaller: Best" }
+            NSMessage: makeSmaller
+            NSPortName: AMSVideoCompress
+            NSUserData: best
+            NSSendFileTypes: [public.movie, public.folder]
+            NSRequiredContext: {}
+          - NSMenuItem: { default: "Make Video Smaller: iPad" }
+            NSMessage: makeSmaller
+            NSPortName: AMSVideoCompress
+            NSUserData: ipad
+            NSSendFileTypes: [public.movie, public.folder]
+            NSRequiredContext: {}
+          - NSMenuItem: { default: "Make Video Smaller: iPhone" }
+            NSMessage: makeSmaller
+            NSPortName: AMSVideoCompress
+            NSUserData: iphone
+            NSSendFileTypes: [public.movie, public.folder]
+            NSRequiredContext: {}
+          - NSMenuItem: { default: "Make Video Smaller: Memory" }
+            NSMessage: makeSmaller
+            NSPortName: AMSVideoCompress
+            NSUserData: memory
+            NSSendFileTypes: [public.movie, public.folder]
+            NSRequiredContext: {}
+          - NSMenuItem: { default: "Make Video Smaller: Choose Size…" }
+            NSMessage: makeSmaller
+            NSPortName: AMSVideoCompress
+            NSUserData: choose
+            NSSendFileTypes: [public.movie, public.folder]
+            NSRequiredContext: {}
         CFBundleDocumentTypes:
           - CFBundleTypeName: Video
             CFBundleTypeRole: Viewer

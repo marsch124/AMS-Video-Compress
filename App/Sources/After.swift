@@ -63,18 +63,30 @@ extension Library {
         guard let d = UserDefaults.standard.data(forKey: "secondFolder") else { return nil }
         var stale = false
         #if os(macOS)
-        return try? URL(resolvingBookmarkData: d, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale)
+        let u = try? URL(resolvingBookmarkData: d, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale)
         #else
-        return try? URL(resolvingBookmarkData: d, bookmarkDataIsStale: &stale)
+        let u = try? URL(resolvingBookmarkData: d, bookmarkDataIsStale: &stale)
         #endif
+        // (A folder chosen in 0.7 has no path noted yet: it is noted the first time the folder is seen.)
+        if let u, UserDefaults.standard.string(forKey: "secondPath") != u.path { UserDefaults.standard.set(u.path, forKey: "secondPath") }
+        // (Its disk is away at the first start of 0.8: the path is read from the note itself, so the line can say "connect".)
+        if u == nil, UserDefaults.standard.string(forKey: "secondPath") == nil, let p = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: d)?.path { UserDefaults.standard.set(p, forKey: "secondPath") }
+        return u
     }
     /// Remembers the chosen folder (nil = none). False when the system did not let the app remember it.
     static func setSecond(_ u: URL?) -> Bool {
-        guard let u else { UserDefaults.standard.removeObject(forKey: "secondFolder"); UserDefaults.standard.removeObject(forKey: "secondName"); return true }
+        guard let u else { UserDefaults.standard.removeObject(forKey: "secondFolder"); UserDefaults.standard.removeObject(forKey: "secondName"); UserDefaults.standard.removeObject(forKey: "secondPath"); return true }
         let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
         let mark = bookmark(u)
         guard !mark.isEmpty else { return false }
-        UserDefaults.standard.set(mark, forKey: "secondFolder"); UserDefaults.standard.set(u.lastPathComponent, forKey: "secondName"); return true
+        UserDefaults.standard.set(mark, forKey: "secondFolder"); UserDefaults.standard.set(u.lastPathComponent, forKey: "secondName"); UserDefaults.standard.set(u.path, forKey: "secondPath"); return true
+    }
+    /// 0.8: the place for second copies is a disk that can be connected (not a folder on this Mac): the waiting line says "connect".
+    static func secondIsDisk() -> Bool { secondDisk() != nil }
+    /// The name of the disk the second copies go to ("Backup" for /Volumes/Backup/Videos); nil for a folder on this Mac's own disk.
+    static func secondDisk() -> String? {
+        guard let path = LaunchArg.has("-demo") ? LaunchArg.value("-second") : UserDefaults.standard.string(forKey: "secondPath"), path.hasPrefix("/Volumes/") else { return nil }
+        let parts = path.split(separator: "/"); return parts.count > 1 ? String(parts[1]) : nil
     }
     /// Half-made copies an earlier run of the app left in the folder.
     static func sweepSecond(_ folder: URL) {
@@ -153,10 +165,31 @@ extension AppModel {
 
     /// A video was made, or got a new name, another place or its second copy: its line in the history is brought up to date.
     func notePast(_ j: Job) {
-        history = History.note(history, j, day: Date()); Library.keep(history: history)
+        let day = Date()
+        changeHistory { History.note($0, j, day: day) }
         if j.state == .done, j.made != nil { historyThere?.insert(j.id) }
     }
-    func clearHistory() { history = []; historyThere = []; historyUnsure = []; Library.keep(history: []) }
+    func clearHistory() { changeHistory { _ in [] }; historyThere = []; historyUnsure = [] }
+    /// 0.8: the history is read away from the screen at the start. What is written into it before it is read waits,
+    /// and is written on top of what was read, in the order it came.
+    func changeHistory(_ f: @escaping ([Past]) -> [Past]) {
+        if historyWaits != nil { historyWaits?.append(f); return }
+        let new = f(history)
+        if new != history { history = new; Library.keep(history: new) }
+    }
+    func loadHistory() {
+        guard historyWaits != nil else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let read = Library.historyList()
+            await MainActor.run {
+                guard let self, let waits = self.historyWaits else { return }
+                self.historyWaits = nil
+                self.history = waits.reduce(read) { $1($0) }
+                if !waits.isEmpty { Library.keep(history: self.history) }
+                if case .history = self.sheet { self.lookAtHistory() }
+            }
+        }
+    }
     /// Which new videos of the history are still where they were saved: looked at when the page opens, away from the screen.
     func lookAtHistory() {
         let l = history.flatMap(\.videos)
@@ -205,20 +238,20 @@ extension AppModel {
     /// The runs whose question about the old videos waits for its day.
     var parked: [[Job]] { _ = clock; return Queue.parked(jobs, now: Date()) }
     /// "Ask again in a week": the card closes, the old videos stay, and the question comes back on that day.
-    func askLater(_ run: [Job]) {
+    func askLater(_ run: [Job], _ when: After.Later = .week) {
         guard let id = run.first?.run else { return }
         // (`-later:<seconds>` for tests and pictures.)
         let test = AppModel.isDemo ? LaunchArg.value("-later").flatMap(Double.init) : nil
-        let day = test.map { Date().addingTimeInterval($0) } ?? Calendar.current.date(byAdding: .day, value: After.laterDays, to: Date()) ?? Date().addingTimeInterval(Double(After.laterDays) * 86_400)
+        let day = test.map { Date().addingTimeInterval($0) } ?? After.day(when, from: Date())
         let olds = Queue.removable(run, all: jobs).count
         jobs = Queue.later(jobs, run: id, until: day)
         guard jobs.contains(where: { $0.run == id && $0.askAt != nil }) else { return }
-        // The app's own copies of shared videos are never asked about: they go now, not in a week.
+        // The app's own copies of shared videos are never asked about: they go now, not later.
         let ids = Set(run.map(\.id))
         for case .file(let b, let path) in Queue.spentCopies(run, left: jobs.filter { !ids.contains($0.id) }) { Inbox.dropCopy(path, in: Library.shared); let p = Place.file(bookmark: b, path: path); fileItems.removeAll { $0.place == p } }
         if noticeWhenDone, !AppModel.isDemo {
             Notice.later("later-" + id.uuidString, at: day, olds == 1 ? "Remove the old video?" : "Remove the old videos?",
-                         "You made \(olds == 1 ? "a video" : "\(olds) videos") smaller a week ago and wanted to be asked again.")
+                         "You made \(olds == 1 ? "a video" : "\(olds) videos") smaller \(when.ago) and wanted to be asked again.")
         }
         clock += 1; watchLater()
     }
@@ -287,10 +320,10 @@ extension AppModel {
 
     /// A folder or disk for a second copy of every new video; nil switches it off. Says why it was not taken, or nil.
     func chooseSecond(_ u: URL?) -> String? {
-        guard let u else { _ = Library.setSecond(nil); secondName = nil; secondOwed = []; Library.keep(owed: []); secondFault = nil; return nil }
+        guard let u else { _ = Library.setSecond(nil); secondName = nil; secondOwed = []; Library.keep(owed: []); secondFault = nil; secondAway = false; return nil }
         if let f = try? Library.newFolder(), f.resolvingSymlinksInPath().path == u.resolvingSymlinksInPath().path { return "New videos are saved in that folder already. Choose another folder or disk for the second copy." }
         guard Library.setSecond(u) else { return "The app was not allowed to remember that folder. Please choose it again." }
-        secondName = Library.secondName(); secondFault = nil; secondSwept = false
+        secondName = Library.secondName(); secondFault = nil; secondAway = false; secondSwept = false
         return nil
     }
     /// A new video was saved: its second copy is owed until it is made. A test minute gets none.
@@ -300,6 +333,13 @@ extension AppModel {
         Library.keep(owed: secondOwed); settleSecond()
     }
     private func dropOwed(_ id: UUID) { secondOwed.removeAll { $0.id == id }; Library.keep(owed: secondOwed) }
+    /// 0.8: the one line at the top of the queue while the folder or disk for second copies is away; nil when nothing waits for it.
+    var secondWaitLine: String? {
+        guard secondAway, let name = secondName, !secondOwed.isEmpty else { return nil }
+        // (A disk is asked for by its own name, not by the folder on it.)
+        let disk = Library.secondDisk()
+        return After.secondWaits(secondOwed.count, name: disk ?? name, disk: disk != nil)
+    }
     /// Makes the second copies that are owed, one after the other, behind everything else: the queue never waits for a slow disk.
     /// What cannot be copied now (the disk is away, or full) stays owed and is tried again when the app comes to the front,
     /// a disk is connected, or the next video is saved.
@@ -310,7 +350,7 @@ extension AppModel {
             loop: while let self, let o = self.secondOwed.first(where: { !tried.contains($0.id) }) {
                 tried.insert(o.id)
                 let label = self.secondName ?? "the folder"
-                guard let folder = Library.secondFolder() else { self.secondFault = "“\(label)” is not there now."; break }
+                guard let folder = Library.secondFolder() else { self.secondFault = "“\(label)” is not there now."; self.secondAway = true; break }
                 if !self.secondSwept { self.secondSwept = true; let f = folder; await Task.detached(priority: .utility) { Library.sweepSecond(f) }.value }
                 self.secondBusy = o.id
                 let result: Result<URL, Error> = await Task.detached(priority: .utility) {
@@ -321,6 +361,7 @@ extension AppModel {
                 self.secondBusy = nil
                 switch result {
                 case .success(let u):
+                    self.secondAway = false
                     // Switched off meanwhile: the copy stays where it is, nothing more is noted.
                     guard let now = self.secondOwed.first(where: { $0.id == o.id }) else { continue }
                     // Renamed while it was copied: the copy gets the new name too.
@@ -336,7 +377,8 @@ extension AppModel {
                     if case LibraryError.gone = e { if self.secondOwed.first(where: { $0.id == o.id })?.place == o.place { self.dropOwed(o.id) } else { tried.remove(o.id) }; continue }
                     self.secondFault = (e as? LocalizedError)?.errorDescription ?? e.localizedDescription
                     // The folder for the copies is away: the others would fail the same way.
-                    if case LibraryError.away = e { break loop }
+                    if case LibraryError.away = e { self.secondAway = true; break loop }
+                    self.secondAway = false
                 }
             }
             self?.secondTask = nil
@@ -346,7 +388,7 @@ extension AppModel {
         dropOwed(id); secondFault = nil
         set(id) { $0.second = path }
         if let j = jobs.first(where: { $0.id == id }) { notePast(j) }
-        else { history = history.map { r in var r = r; for i in r.videos.indices where r.videos[i].id == id { r.videos[i].second = path }; return r }; Library.keep(history: history) }
+        else { changeHistory { $0.map { r in var r = r; for i in r.videos.indices where r.videos[i].id == id { r.videos[i].second = path }; return r } } }
     }
     /// A saved video got a new name: its second copy gets it too; one that is still owed waits under the new name.
     func moveSecond(_ j: inout Job, from old: Place, notes: inout [String]) async {

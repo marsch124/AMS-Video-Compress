@@ -425,8 +425,9 @@ enum Library {
         guard let d = (UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data])?[job.uuidString], let p = try? JSONDecoder().decode(Place.self, from: d) else { return nil }
         guard case .file(_, let path) = p else { return exists(p) ? p : nil }
         // The chosen folder's door must be open before its files can be seen.
-        guard let f = try? newFolder() else { return nil }
-        let held = f.startAccessingSecurityScopedResource(); defer { if held { f.stopAccessingSecurityScopedResource() } }
+        // (0.8: it may also lie beside its old video, in a folder the app looks through.)
+        let f = try? newFolder()
+        let held = f?.startAccessingSecurityScopedResource() ?? false; defer { if held { f?.stopAccessingSecurityScopedResource() } }
         return FileManager.default.fileExists(atPath: path) ? .file(bookmark: bookmark(URL(fileURLWithPath: path)), path: path) : nil
     }
     /// Half-made videos of an earlier run of the app.
@@ -435,11 +436,18 @@ enum Library {
             let held = f.startAccessingSecurityScopedResource(); defer { if held { f.stopAccessingSecurityScopedResource() } }
             for n in (try? FileManager.default.contentsOfDirectory(atPath: f.path)) ?? [] where n.hasPrefix(".AMS-") && n.hasSuffix(".mov") && UUID(uuidString: String(n.dropFirst(5).dropLast(4))) != nil { try? FileManager.default.removeItem(at: f.appendingPathComponent(n)) }
         }
+        // 0.8: half files left beside old videos.
+        // (One that cannot be removed now, its disk being away, is tried again at the next start.)
+        let left = (UserDefaults.standard.stringArray(forKey: "halves") ?? []).filter { p in
+            if (try? FileManager.default.removeItem(atPath: p)) != nil { return false }
+            return FileManager.default.fileExists(atPath: p) || !FileManager.default.fileExists(atPath: (p as NSString).deletingLastPathComponent)
+        }
+        if left.isEmpty { UserDefaults.standard.removeObject(forKey: "halves") } else { UserDefaults.standard.set(Array(left.suffix(50)), forKey: "halves") }
         let t = FileManager.default.temporaryDirectory
         for d in [t, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
             for n in (try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? [] {
                 let stem = (n as NSString).deletingPathExtension
-                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
+                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("still-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
             }
         }
     }
@@ -450,9 +458,12 @@ enum Library {
 
     // MARK: Saving
 
+    /// 0.8, Mac: a new file may go beside its old video, and gets the Finder tag "Compressed".
+    struct SaveWay: Sendable { var beside = false; var tag = false }
+    static let compressedTag = "Compressed"
     /// Back to where the old one lives: Photos, or the folder for new files.
-    static func save(_ made: URL, job: Job) async throws -> (Place, note: String) {
-        guard case .photos(let id)? = job.clips.first?.place else { return (try saveFile(made, job: job), "") }
+    static func save(_ made: URL, job: Job, way: SaveWay = SaveWay()) async throws -> (Place, note: String) {
+        guard case .photos(let id)? = job.clips.first?.place else { return try saveFile(made, job: job, way: way) }
         let old = photo(id)
         var newID = ""
         try await PHPhotoLibrary.shared().performChanges {
@@ -525,7 +536,11 @@ enum Library {
                 catch let e as CocoaError where e.code == .fileWriteNoPermission || e.code == .fileReadNoPermission { throw LibraryError.locked(folder.lastPathComponent) }
             }
             #if os(macOS)
-            if tagsChanged { try? (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) }
+            // (0.8: the app's own tag "Compressed" stays on the file when his tags change.)
+            if tagsChanged {
+                let had = (try? out.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+                try? (out as NSURL).setResourceValue(tags + (had.contains(compressedTag) && !tags.contains(compressedTag) ? [compressedTag] : []), forKey: .tagNamesKey)
+            }
             #endif
             return (.file(bookmark: bookmark(out), path: out.path), real, "", nil)
         case .photos(let id):
@@ -570,10 +585,33 @@ enum Library {
         #endif
         return base.appendingPathComponent("AMS Video Compress", isDirectory: true)
     }
-    private static func saveFile(_ made: URL, job: Job) throws -> Place {
+    private static func saveFile(_ made: URL, job: Job, way: SaveWay) throws -> (Place, note: String) {
+        var note = ""
+        #if os(macOS)
+        // 0.8: beside the old video, when that is asked for and the app may write there (a folder or disk it looks through).
+        // Where it may not (a single video added by hand), the folder for new files takes it, and the row says so.
+        // Not for a video shared into the app (its own hidden copy is cleared away later, and the new video with it), and not for a joined one.
+        if way.beside, job.clips.count == 1, case .file(let b, let path)? = job.clips.first?.place, !Inbox.isCopy(path) {
+            let old = url(b, path: path), folder = old.deletingLastPathComponent()
+            let h = old.startAccessingSecurityScopedResource(); defer { if h { old.stopAccessingSecurityScopedResource() } }
+            if FileManager.default.isWritableFile(atPath: folder.path), FileManager.default.fileExists(atPath: made.path) {
+                let half = folder.appendingPathComponent(".AMS-" + job.id.uuidString + ".mov").path
+                var halves = UserDefaults.standard.stringArray(forKey: "halves") ?? []
+                halves.append(half); UserDefaults.standard.set(halves, forKey: "halves")
+                defer { UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: "halves") ?? []).filter { $0 != half }, forKey: "halves") }
+                if let p = try? put(made, job: job, in: folder, way: way) { return (p, "") }
+            }
+            // (Moved away and lost on the way: nothing is left to save elsewhere.)
+            guard FileManager.default.fileExists(atPath: made.path) else { throw LibraryError.gone }
+            note = "Saved in the folder for new files: the app may not write beside the old video"
+        }
+        #endif
         let folder = try newFolder()
         let held = folder.startAccessingSecurityScopedResource(); defer { if held { folder.stopAccessingSecurityScopedResource() } }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return (try put(made, job: job, in: folder, way: way), note)
+    }
+    private static func put(_ made: URL, job: Job, in folder: URL, way: SaveWay) throws -> Place {
         let name = Words.fileName(job.name)
         var out = folder.appendingPathComponent(name + ".mov"), n = 2
         while FileManager.default.fileExists(atPath: out.path) { out = folder.appendingPathComponent("\(name) \(n).mov"); n += 1 }
@@ -590,9 +628,69 @@ enum Library {
             }
         }
         #if os(macOS)
-        if !job.tags.isEmpty { try? (out as NSURL).setResourceValue(job.tags, forKey: .tagNamesKey) }
+        let tags = job.tags + (way.tag && !job.tags.contains(compressedTag) ? [compressedTag] : [])
+        if !tags.isEmpty { try? (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) }
         #endif
         return .file(bookmark: bookmark(out), path: out.path)
+    }
+
+    /// 0.8: a still picture of a video. A Photos video gets it in Photos (its date and place with it); a file gets a
+    /// HEIC file in the folder for new files. Says where it went.
+    static func save(still picture: CGImage, of place: Place, name: String, date: Date?, place spot: (lat: Double, lon: Double)?) async throws -> String {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("still-" + UUID().uuidString + ".heic")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Compressor.write(still: picture, to: tmp, date: date, place: spot)
+        if case .photos(let id) = place {
+            let old = photo(id)
+            try await PHPhotoLibrary.shared().performChanges {
+                let r = PHAssetCreationRequest.forAsset()
+                let o = PHAssetResourceCreationOptions(); o.originalFilename = name + ".heic"
+                r.addResource(with: .photo, fileURL: tmp, options: o)
+                r.creationDate = date ?? old?.creationDate
+                r.location = old?.location ?? spot.map { CLLocation(latitude: $0.lat, longitude: $0.lon) }
+            }
+            return "Saved in Photos: “\(name)”"
+        }
+        let folder = try newFolder()
+        let held = folder.startAccessingSecurityScopedResource(); defer { if held { folder.stopAccessingSecurityScopedResource() } }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let free = Words.freeName(name) { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0 + ".heic").path) }
+        let out = folder.appendingPathComponent(free + ".heic")
+        try FileManager.default.moveItem(at: tmp, to: out)
+        if let date { try? FileManager.default.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: out.path) }
+        return "Saved in \(folder.lastPathComponent): “\(free)”"
+    }
+
+    #if os(macOS)
+    private static let finderLine = DispatchQueue(label: "finder-comment", qos: .utility)
+    @MainActor private static var finderDeaf = false
+    #endif
+    /// 0.8, Mac: the app's line as the Finder comment of a new file ("AMS Video Compress: iPhone · 412 MB → 96 MB · 29 Dec 2026").
+    /// Written into the file itself (Spotlight finds it), and given to the Finder so Get Info shows it. The Finder is asked
+    /// away from the screen; when the Mac does not let the app ask it, the line in the file stays.
+    static func comment(_ made: Place, _ line: String) {
+        #if os(macOS)
+        guard case .file(let b, let path) = made else { return }
+        let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+        if let d = try? PropertyListSerialization.data(fromPropertyList: line, format: .binary, options: 0) {
+            _ = d.withUnsafeBytes { setxattr(u.path, "com.apple.metadata:kMDItemFinderComment", $0.baseAddress, d.count, 0, 0) }
+        }
+        guard !LaunchArg.has("-demo") else { return }
+        let quoted = { (s: String) in "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        let script = "with timeout of 5 seconds\ntell application \"Finder\" to set comment of (POSIX file \(quoted(u.path)) as alias) to \(quoted(line))\nend timeout"
+        // One file at a time: while the Mac asks, once, whether the app may tell the Finder, the others wait behind it.
+        // After a no, nothing is sent. The script itself runs where the system wants it, on the main thread.
+        finderLine.async {
+            let finder = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
+            guard AEDeterminePermissionToAutomateTarget(finder.aeDesc, typeWildCard, typeWildCard, true) == noErr else { return }
+            DispatchQueue.main.async {
+                // (A Finder that does not answer is not asked again until the app is opened anew: no standing still per file.)
+                guard !finderDeaf else { return }
+                var e: NSDictionary?; NSAppleScript(source: script)?.executeAndReturnError(&e)
+                if let code = e?[NSAppleScript.errorNumber] as? Int, code == -1712 || code == -1743 { finderDeaf = true }
+            }
+        }
+        #endif
     }
 
     // MARK: Removing

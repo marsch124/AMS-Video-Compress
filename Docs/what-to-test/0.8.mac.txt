@@ -1,0 +1,12 @@
+Edits and Mac, in a new look.
+1. The look: every page is calmer. One blue leads, amber marks the one thing to look at first, headings stand in a serif type. Day and night.
+2. Tick a video. Turn: each press turns the picture a quarter to the right.
+3. Time-lapse: 2x, 4x or 8x as fast, without sound. The menu says how long it will be.
+4. Still picture: put the play line on a moment, "Save still picture". It is saved as a photo.
+5. New files carry the Finder tag "Compressed" and the app's line as Finder comment (Get Info). The Mac asks once about the Finder.
+6. Settings > New files in the Finder > "Save beside the old video": the new file lands in the old one's folder.
+7. In the Finder: right-click a video > Services > Make Video Smaller.
+8. Keys: Shift-Command-? shows all of them. Arrow keys move through the list, Return ticks, Space shows the video.
+9. History has a heading for every month with its sum.
+10. "Remove the old videos?": Or ask again Tomorrow, In a week, In a month.
+11. With the disk for second copies away: one gold line at the top of the queue.

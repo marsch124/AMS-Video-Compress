@@ -1,4 +1,6 @@
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 import VideoCore
 import VideoToolbox
 
@@ -50,7 +52,7 @@ public enum Compressor {
 
     /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.
     public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Double, oldBytes: Int64, out: URL, handle: Handle = Handle(),
-                            mustBeSmaller: Bool = true, thirty: Bool = false, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
+                            mustBeSmaller: Bool = true, thirty: Bool = false, turn: Int = 0, fast: Int = 1, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
         guard let first = pieces.first else { throw EngineError.noPicture }
         // Its own folder on the same disk: the system leaves helper files beside a video that was stopped.
         let room = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: out, create: true)
@@ -62,6 +64,11 @@ public enum Compressor {
         var f = try await facts(asset, bytes: oldBytes)
         if let j = joined?.1 { f.width = j.renderSize.width; f.height = j.renderSize.height; f.fps = 1 / max(j.frameDuration.seconds, 1.0 / 240) }
         if let range { f = VideoFacts(width: f.width, height: f.height, fps: f.fps, seconds: range.duration.seconds, bytes: oldBytes, hasSound: f.hasSound) }
+        // 0.8: turned and time-lapse are for one video; joined videos stay as they are.
+        let turn = joined == nil ? Edits.turns(turn) : 0, fast = joined == nil ? max(1, fast) : 1
+        // How long the part is that is read: the bar of a time-lapse runs along the old video, not the short new one.
+        let read = f.seconds
+        f = f.fast(fast)
         var plan: Plan
         switch Rules.plan(f, choice, limitMB: limitMB, mustBeSmaller: mustBeSmaller, thirty: thirty) {
         case .success(let p): plan = p
@@ -70,7 +77,7 @@ public enum Compressor {
         var bytes: Int64 = 0
         for go in 0..<4 {
             try? FileManager.default.removeItem(at: tmp)
-            try await write(asset, video: joined?.1, range: range, plan: plan, metadataFrom: first.asset, to: tmp, handle: handle, seconds: f.seconds, progress: progress)
+            try await write(asset, video: joined?.1, range: range, plan: plan, metadataFrom: first.asset, to: tmp, handle: handle, seconds: read, turn: turn, fast: fast, progress: progress)
             try await check(tmp, seconds: f.seconds, sound: f.hasSound)
             // Not `resourceValues`: a URL remembers its first answer, and a second try would look like the first.
             bytes = (try FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -174,7 +181,8 @@ public enum Compressor {
     /// Five pictures along the video; each pair is drawn in the same small size and in grey, so a smaller picture alone
     /// does not count, only what the making smeared away. nil when it cannot be measured (no picture, a flat picture).
     /// `from`: where the new video begins in the old one (a cut video).
-    public static func detailKept(old: AVAsset, new: AVAsset, from: Double = 0, seconds: Double) async -> Double? {
+    /// `speed`: a time-lapse shows the same picture that many times as soon.
+    public static func detailKept(old: AVAsset, new: AVAsset, from: Double = 0, seconds: Double, speed: Double = 1) async -> Double? {
         guard seconds > 0.5 else { return nil }
         func maker(_ a: AVAsset) -> AVAssetImageGenerator {
             let g = AVAssetImageGenerator(asset: a); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 960, height: 960)
@@ -185,7 +193,7 @@ public enum Compressor {
         for i in 0..<5 {
             let t = seconds * (0.1 + 0.2 * Double(i))
             guard let x = try? await a.image(at: CMTime(seconds: from + t, preferredTimescale: 600)).image,
-                  let y = try? await b.image(at: CMTime(seconds: t, preferredTimescale: 600)).image, x.width > 0 else { continue }
+                  let y = try? await b.image(at: CMTime(seconds: t / max(speed, 1), preferredTimescale: 600)).image, x.width > 0 else { continue }
             let w = detailWidth, h = max(2, Int((Double(w) * Double(x.height) / Double(x.width)).rounded()))
             // A picture with nothing in it (black, fog) says nothing about what was kept.
             guard let dx = detail(x, w, h), let dy = detail(y, w, h), dx > 0.4 else { continue }
@@ -228,10 +236,11 @@ public enum Compressor {
     }
 
     private static func write(_ asset: AVAsset, video: AVVideoComposition?, range: CMTimeRange?, plan: Plan, metadataFrom: AVAsset, to url: URL,
-                              handle: Handle, seconds: Double, progress: @escaping @Sendable (Double) -> Void) async throws {
+                              handle: Handle, seconds: Double, turn quarters: Int = 0, fast: Int = 1, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw EngineError.noPicture }
-        let sounds = try await asset.loadTracks(withMediaType: .audio)
-        let (turn, descriptions) = try await track.load(.preferredTransform, .formatDescriptions)
+        // A time-lapse has no sound: sound eight times as fast is only noise.
+        let sounds = fast > 1 ? [] : try await asset.loadTracks(withMediaType: .audio)
+        let (turn, natural, descriptions) = try await track.load(.preferredTransform, .naturalSize, .formatDescriptions)
         let description = descriptions.first
         let hdr = video == nil ? isHDR(description) : false
 
@@ -269,7 +278,7 @@ public enum Compressor {
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw EngineError.broken("This device cannot make this kind of video.") }
         let pictureIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         pictureIn.expectsMediaDataInRealTime = false
-        if video == nil { pictureIn.transform = turn }
+        if video == nil { pictureIn.transform = turned(turn, size: natural, quarters: quarters) }
         writer.add(pictureIn)
 
         var lines: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(pictureOut, pictureIn)]
@@ -290,7 +299,8 @@ public enum Compressor {
         writer.startSession(atSourceTime: start)
 
         let work = Work(reader: reader, writer: writer, lines: lines)
-        let every = plan.every ?? 1
+        // A time-lapse keeps one picture of `fast` (of "30 pictures a second": of those it keeps) and shows them `fast` times as soon.
+        let every = (plan.every ?? 1) * fast
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             for n in work.lines.indices {
@@ -305,7 +315,7 @@ public enum Compressor {
                         }
                         // "30 pictures a second": of a fast video only every second (third, fourth) picture goes on.
                         if n == 0, every > 1 { last.seen += 1; if (last.seen - 1) % every != 0 { continue } }
-                        guard i.append(b) else { last.over = true; i.markAsFinished(); group.leave(); return }
+                        guard i.append(n == 0 && fast > 1 ? sooner(b, from: start, by: fast) : b) else { last.over = true; i.markAsFinished(); group.leave(); return }
                         if n == 0 {
                             let p = (CMSampleBufferGetPresentationTimeStamp(b) - start).seconds / max(seconds, 0.01)
                             if p - last.told > 0.004 { last.told = p; progress(min(max(p, 0), 0.99)) }
@@ -321,6 +331,76 @@ public enum Compressor {
         await work.writer.finishWriting()
         guard work.writer.status == .completed else { throw plain(work.writer.error) }
         progress(1)
+    }
+
+    /// 0.8: how the picture lies when it is turned by quarters to the right, on top of how the camera held it.
+    /// The turned picture starts at the corner again, as every player expects.
+    static func turned(_ t: CGAffineTransform, size: CGSize, quarters: Int) -> CGAffineTransform {
+        let q = Edits.turns(quarters)
+        guard q > 0 else { return t }
+        // Exact quarter turns (a turn by an angle would leave tiny fractions). In a picture that counts down the page, this one is to the right.
+        let r = q == 1 ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0) : q == 2 ? CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0) : CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        let m = t.concatenating(r), box = CGRect(origin: .zero, size: size).applying(m)
+        return m.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY))
+    }
+    /// 0.8, time-lapse: the same picture, shown `by` times as soon after the start.
+    private static func sooner(_ b: CMSampleBuffer, from start: CMTime, by: Int) -> CMSampleBuffer {
+        let at = start + CMTimeMultiplyByRatio(CMSampleBufferGetPresentationTimeStamp(b) - start, multiplier: 1, divisor: Int32(by))
+        var timing = CMSampleTimingInfo(duration: CMSampleBufferGetDuration(b), presentationTimeStamp: at, decodeTimeStamp: .invalid), out: CMSampleBuffer?
+        CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: b, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &out)
+        return out ?? b
+    }
+
+    // MARK: A still picture (0.8)
+
+    /// The picture of the video at this moment, as big as the video shows it, turned by quarters to the right.
+    public static func still(_ asset: AVAsset, at seconds: Double, turn: Int = 0) async throws -> CGImage {
+        let g = AVAssetImageGenerator(asset: asset); g.appliesPreferredTrackTransform = true
+        g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+        let long = (try? await asset.load(.duration).seconds) ?? seconds
+        let i = try await g.image(at: CMTime(seconds: max(0, min(seconds, long - 0.05)), preferredTimescale: 60000)).image
+        return turnedPicture(i, quarters: turn) ?? i
+    }
+    static func turnedPicture(_ i: CGImage, quarters: Int) -> CGImage? {
+        let q = Edits.turns(quarters)
+        guard q > 0 else { return i }
+        let w = i.width, h = i.height, side = q == 2 ? (w, h) : (h, w)
+        guard let c = CGContext(data: nil, width: side.0, height: side.1, bitsPerComponent: 8, bytesPerRow: 0, space: i.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        c.interpolationQuality = .high
+        // The drawing space counts up the page, so a turn to the right is a turn by a negative angle there.
+        c.translateBy(x: CGFloat(side.0) / 2, y: CGFloat(side.1) / 2); c.rotate(by: -CGFloat(q) * .pi / 2)
+        c.draw(i, in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2, width: CGFloat(w), height: CGFloat(h)))
+        return c.makeImage()
+    }
+    /// Writes the picture as a photo (HEIC) with the moment it shows and the place of the video, so Photos and the Finder sort it there.
+    public static func write(still i: CGImage, to url: URL, date: Date?, place: (lat: Double, lon: Double)?) throws {
+        guard let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { throw EngineError.broken("The photo could not be written.") }
+        var p: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        if let date {
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy:MM:dd HH:mm:ss"
+            p[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: f.string(from: date), kCGImagePropertyExifDateTimeDigitized: f.string(from: date)]
+            p[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFDateTime: f.string(from: date), kCGImagePropertyTIFFSoftware: "AMS Video Compress"]
+        }
+        if let place {
+            p[kCGImagePropertyGPSDictionary] = [kCGImagePropertyGPSLatitude: abs(place.lat), kCGImagePropertyGPSLatitudeRef: place.lat < 0 ? "S" : "N",
+                                               kCGImagePropertyGPSLongitude: abs(place.lon), kCGImagePropertyGPSLongitudeRef: place.lon < 0 ? "W" : "E"]
+        }
+        CGImageDestinationAddImage(d, i, p as CFDictionary)
+        guard CGImageDestinationFinalize(d) else { throw EngineError.broken("The photo could not be written.") }
+    }
+    /// The place a video says it was made at, as two numbers; nil when it says none.
+    public static func coordinate(_ a: AVAsset) async -> (lat: Double, lon: Double)? { Edits.coordinate(await place(a)) }
+    /// The moment a video says it was made (the line cameras write, then the file's own date).
+    public static func madeAt(_ a: AVAsset) async -> Date? {
+        if let s = await text(a, .quickTimeMetadataCreationDate) {
+            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]
+            if let d = f.date(from: s) { return d }
+            // Cameras write the zone without a colon ("+0200").
+            let g = DateFormatter(); g.locale = Locale(identifier: "en_US_POSIX"); g.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+            if let d = g.date(from: s) { return d }
+        }
+        return await moment(a)
     }
 
     /// The old video's own facts (date, place), with the app's line added to its caption and its keywords.

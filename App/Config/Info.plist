@@ -61,7 +61,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Adds the keyword “Compressed with AMS Video Compress” to the new videos in Photos.</string>
+	<string>Adds the keyword “Compressed with AMS Video Compress” to the new videos in Photos, and the app’s line to the Finder comment of new files.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Lists the videos on your desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
@@ -74,6 +74,109 @@
 	<string>Shows your videos, saves the smaller copies, and removes old ones only when you say so.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>Lists the videos on a disk you chose.</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Make Video Smaller: Best</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>makeSmaller</string>
+			<key>NSPortName</key>
+			<string>AMSVideoCompress</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.folder</string>
+			</array>
+			<key>NSUserData</key>
+			<string>best</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Make Video Smaller: iPad</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>makeSmaller</string>
+			<key>NSPortName</key>
+			<string>AMSVideoCompress</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.folder</string>
+			</array>
+			<key>NSUserData</key>
+			<string>ipad</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Make Video Smaller: iPhone</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>makeSmaller</string>
+			<key>NSPortName</key>
+			<string>AMSVideoCompress</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.folder</string>
+			</array>
+			<key>NSUserData</key>
+			<string>iphone</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Make Video Smaller: Memory</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>makeSmaller</string>
+			<key>NSPortName</key>
+			<string>AMSVideoCompress</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.folder</string>
+			</array>
+			<key>NSUserData</key>
+			<string>memory</string>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Make Video Smaller: Choose Size…</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>makeSmaller</string>
+			<key>NSPortName</key>
+			<string>AMSVideoCompress</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.folder</string>
+			</array>
+			<key>NSUserData</key>
+			<string>choose</string>
+		</dict>
+	</array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>

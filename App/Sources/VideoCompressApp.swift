@@ -22,8 +22,7 @@ struct VideoCompressApp: App {
         #if os(macOS)
         .defaultSize(width: 1180, height: 780)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("Add Videos…") { NotificationCenter.default.post(name: .pickFiles, object: nil) }.keyboardShortcut("o").disabled(app.comparing != nil) }
-            CommandGroup(replacing: .appSettings) { Button("Settings…") { app.sheet = .settings }.keyboardShortcut(",") }
+            KeyCommands(app: app)   // 0.8: every command with its key (MacKeys.swift)
         }
         #endif
     }
@@ -34,6 +33,7 @@ struct VideoCompressApp: App {
 final class Quiet: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ n: Notification) { if LaunchArg.has("-quiet") { NSApp.setActivationPolicy(.accessory) } }
     func applicationDidFinishLaunching(_ n: Notification) {
+        MacKeys.start()   // 0.8: the Finder's "Make Video Smaller" and the bare keys of the list
         guard LaunchArg.has("-quiet") else { return }
         if let p = LaunchArg.value("-shot") {
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in MainActor.assumeIsolated { for w in NSApp.windows { w.alphaValue = 0; w.ignoresMouseEvents = true } } }
@@ -68,17 +68,21 @@ struct RootView: View {
         ZStack {
             Look.page.ignoresSafeArea()
             if !choosingSize, let id = app.comparing, let v = app.item(id) {
-                CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB, thirty: app.thirty)).id(id)
+                CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB, thirty: app.thirty)).id(id).transition(.opacity)
             } else {
-                main
+                main.transition(.opacity)
                 // Under a page the card is only out of sight (0.7): taken away and built anew, it ticked every old video again.
                 if !app.asked.isEmpty {
                     Group { Color.black.opacity(0.35).ignoresSafeArea(); AfterRun(run: app.asked).id(app.asked.first?.run) }
                         .opacity(app.sheet == nil ? 1 : 0).allowsHitTesting(app.sheet == nil).accessibilityHidden(app.sheet != nil)
+                        .transition(.opacity)
                 }
             }
-            if over { RoundedRectangle(cornerRadius: 16).strokeBorder(Look.act, lineWidth: 5).padding(4).allowsHitTesting(false) }
+            if over { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.act, lineWidth: 3).padding(4).allowsHitTesting(false) }
         }
+        // 0.8: the words of the whole app in its ink, and short, soft changes between its pages.
+        .foregroundStyle(Look.text, Look.dim)
+        .animation(.easeOut(duration: 0.18), value: app.comparing).animation(.easeOut(duration: 0.2), value: app.asked.first?.run)
         .dropDestination(for: URL.self) { u, _ in Task { await app.add(files: u) }; return true } isTargeted: { over = $0 }
         // On iPhone the size page shows its own sheets while it is open.
         .sheet(item: Binding(get: { choosingSize ? nil : app.sheet }, set: { if !choosingSize { app.sheet = $0 } }), onDismiss: { if let l = app.late { app.late = nil; app.message = l } }) { s in
@@ -95,6 +99,8 @@ struct RootView: View {
             case .history: HistorySheet()
             case .nameRun(let id): NameRunSheet(run: id)
             case .compareJob(let id): if let j = app.jobs.first(where: { $0.id == id }) { PairSheet(m: PairModel(j)) }
+            case .look(let id): LookSheet(id: id)
+            case .keys: KeysSheet()
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
@@ -131,18 +137,20 @@ struct RootView: View {
     }
     /// Mac and iPad: each column ends with what belongs to it. Videos come in on the left, go to the queue in the middle; the cog stands in the corner.
     private var three: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(spacing: 6) { VideosPane(); Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("add-files") }
+        // (One button leads on this page: "Add to queue" in the middle. The others are quieter.)
+        HStack(alignment: .top, spacing: Look.edge) {
+            // (The small buttons under the lists are as wide as their words; only "Add to queue" is big.)
+            VStack(spacing: 6) { VideosPane(); HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus", key: "add") }.buttonStyle(Pill(colour: Look.act, soft: true)).accessibilityIdentifier("add-files"); Spacer() }.frame(height: 36) }
             SizesPane()
-            VStack(spacing: 6) { QueuePane(); HStack { history; Spacer(); cog } }
-        }.padding(10)
+            VStack(spacing: 6) { QueuePane(); HStack { history; Spacer(); cog }.frame(height: 36) }
+        }.padding(Look.edge)
     }
     /// 0.7: every run that made a video.
     private var history: some View {
-        Button { app.sheet = .history } label: { SymbolLabel("History", "text.book.closed.fill") }.buttonStyle(Pill(colour: Look.violet)).accessibilityIdentifier("open-history")
+        Button { app.sheet = .history } label: { SymbolLabel("History", "text.book.closed.fill", key: "history") }.buttonStyle(Pill(colour: Look.violet, soft: true)).accessibilityIdentifier("open-history")
     }
     private var cog: some View {
-        Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 21)).foregroundStyle(.white).frame(width: 38, height: 38).background(Look.indigo, in: Circle()) }
+        Button { app.sheet = .settings } label: { Image(systemName: "gearshape.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(Look.dim).frame(width: 34, height: 34).background(Look.card, in: Circle()).overlay { Circle().strokeBorder(Look.line, lineWidth: 1) } }
             .buttonStyle(.plain).accessibilityLabel("Settings").help("Settings").accessibilityIdentifier("open-settings")
     }
     #if os(iOS)
@@ -151,20 +159,20 @@ struct RootView: View {
         return TabView(selection: $app.tab) {
             Tab("Videos", systemImage: "film.stack", value: 0) {
                 VStack(spacing: 6) {
-                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(.title2.bold()); Spacer(); cog }
+                    HStack { Button { NotificationCenter.default.post(name: .pickFiles, object: nil) } label: { SymbolLabel("Add videos", "plus") }.buttonStyle(Pill(colour: Look.act, soft: true)).accessibilityIdentifier("add-files"); Spacer(); Text("Videos").font(Look.heading); Spacer(); cog }
                     VideosPane()
                     if !app.picked.isEmpty { Button { choosingSize = true } label: { SymbolLabel("Next · \(app.picked.count) \(app.picked.count == 1 ? "video" : "videos")", "arrow.right") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("next") }
                 }.padding(.horizontal, 8).padding(.bottom, 6).background(Look.page)
                 .fullScreenCover(isPresented: $choosingSize, onDismiss: { closing = false }) { sizePage }
             }
-            Tab("Queue", systemImage: "list.bullet", value: 1) { VStack(spacing: 6) { ZStack { Text("Queue").font(.title2.bold()); HStack { Spacer(); history } }; QueuePane() }.padding(.horizontal, 8).background(Look.page) }.badge(app.open)
+            Tab("Queue", systemImage: "list.bullet", value: 1) { VStack(spacing: 6) { ZStack { Text("Queue").font(Look.heading); HStack { Spacer(); history } }; QueuePane() }.padding(.horizontal, 8).background(Look.page) }.badge(app.open)
         }
     }
     private var sizePage: some View {
         @Bindable var app = app
         return ZStack {
             Look.page.ignoresSafeArea()
-            VStack(spacing: 6) { HStack { Button { choosingSize = false } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.act, filled: false)); Spacer(); Text("Size").font(.title2.bold()); Spacer(); Color.clear.frame(width: 84, height: 1) }; SizesPane() }.padding(8)
+            VStack(spacing: 6) { HStack { Button { choosingSize = false } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.slate, soft: true)); Spacer(); Text("Size").font(Look.heading); Spacer(); Color.clear.frame(width: 84, height: 1) }; SizesPane() }.padding(8)
             if let id = app.comparing, let v = app.item(id) { CompareView(m: CompareModel(v, edit: app.edits[id], choice: SizeChoice.allCases.first(where: app.sizes.contains) ?? .iphone, limitMB: app.limitMB, thirty: app.thirty)).id(id) }
         }
         .sheet(item: $app.sheet) { s in switch s { case .name(let id): if let v = app.item(id) { NameSheet(v: v, app: app) }; case .join: JoinSheet(); case .limit: LimitSheet(); default: EmptyView() } }
@@ -179,6 +187,11 @@ struct RootView: View {
         await app.add(files: [URL(fileURLWithPath: d)])
         app.selected = Array(app.shown.prefix(3).map(\.id)); app.focus = app.selected.first
         if LaunchArg.has("-thirty") { app.thirty = true }
+        // 0.8, `-turn:<quarters>` and `-fast:<speed>`: the video in front is turned, or a time-lapse.
+        if let f = app.focus {
+            if let t = LaunchArg.value("-turn").flatMap(Int.init) { for _ in 0..<Edits.turns(t) { app.turnRight(f) } }
+            if let s = LaunchArg.value("-fast").flatMap(Int.init) { app.setFast(f, s) }
+        }
         // `-find:gain,twice,4k,long,old,oldformat,screen,copies,downloads,whatsapp` and `-search:<words>` set the list's filters.
         if let f = LaunchArg.value("-find") {
             let on = Set(f.split(separator: ",").map(String.init)); var x = app.finding
@@ -193,6 +206,8 @@ struct RootView: View {
         case "compare": app.comparing = app.focus
         case "name": if let f = app.focus { app.sheet = .name(f) }
         case "join": app.sheet = .join
+        case "look": if let f = app.focus { app.cursor = f; app.sheet = .look(f) }
+        case "keys": app.sheet = .keys
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
         case "filters": app.sheet = .filters

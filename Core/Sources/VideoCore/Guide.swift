@@ -16,17 +16,60 @@ public enum Guide {
         p("Afterwards", "checkmark.circle.fill", "4F46D6", "First the app asks whether to show the new videos, then whether to remove the old ones.", "Nothing is removed without your yes.", "Old videos from Photos stay 30 days in Recently Deleted; files go to the Trash."),
     ]
     public static let signs: [Part] = [
-        p("Tick", "checkmark", "0878B8", "Chosen."), p("Lock", "lock.fill", "6B6980", "Left as it is: slow motion, Cinematic or Spatial."),
-        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle.fill", "8A2F9B", "Takes this size out of the queue, or a shared video or a folder out of the list. Nothing is removed from the disk."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
-        p("Tick in a circle", "checkmark.circle.fill", "4F46D6", "The new video is made and saved."), p("Trash", "trash.fill", "8A2F9B", "Removes old videos, after asking."),
+        p("Blue tick", "checkmark", "2C4BD1", "Chosen: a ticked video, a ticked size."), p("A line in its colour", "square.dashed", "2C4BD1", "A button or card with a soft fill and a line around it is the one that is on."), p("Lock", "lock.fill", "6B6980", "Left as it is: slow motion, Cinematic or Spatial."),
+        p("Three lines", "line.3.horizontal", "6B6980", "Drag to change the order."), p("Cross in a circle", "xmark.circle", "6B6980", "Takes this size out of the queue, or a shared video or a folder out of the list. Nothing is removed from the disk."), p("Cloud with an arrow", "icloud.and.arrow.down", "6B6980", "Only in the cloud: open it once in Finder first."),
+        p("Green tick in a circle", "checkmark.circle.fill", "1F8F36", "Made: the new video is made and saved, or this video is a smaller copy from this app."), p("Trash", "trash.fill", "8A2F9B", "Removes old videos, after asking."),
         p("Pictures", "photo.on.rectangle", "1F8F36", "This video is in Photos."), p("Folder", "folder.fill", "8D5426", "This video is a file; on the Mac with its folder's name."), p("Arrow out of a box", "square.and.arrow.up", "8A2F9B", "This video was shared from another app."),
-        p("Drive", "externaldrive.fill", "4F46D6", "Space saved, counted when an old video is removed."), p("Red bar or red words", "exclamationmark.triangle.fill", "C62828", "Something went wrong; the old video is untouched."),
+        p("Drive", "externaldrive.fill", "4F46D6", "Space saved, counted when an old video is removed."), p("Amber", "sparkles", "F4A30B", "The one thing to look at first: the size the app recommends, and the figure at the top of a page."), p("Arrow turning right", "rotate.right.fill", "1F6FD6", "The picture is turned; each press turns it a quarter to the right."), p("Time-lapse ring", "timelapse", "6D35D0", "The video runs 2, 4 or 8 times as fast, without sound."), p("Camera", "camera.fill", "1F8F36", "Saves one picture of the video as a photo."), p("Drive with a mark", "externaldrive.badge.exclamationmark", "A8730B", "Second copies wait until their disk is connected."), p("Red bar or red words", "exclamationmark.triangle.fill", "C62828", "Something went wrong; the old video is untouched."),
     ]
 }
 
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.8", date: "29 Dec 2026", new: [
+            "Edits and Mac: your 9 picks of 28 Dec and your 3 of 29 Dec, in a new look.",
+            "A new look, on every page: calm paper in a light blue-grey by day and a deep ink blue by night, one blue that leads, and one amber for the single thing to look at first. Headings and the big figures stand in a serif type (New York); everything else stays in the system type. Each size keeps its own colour, as a small tile; full colour is kept for what is chosen and for the main button of a page.",
+            "Turn the picture: “Turn” in the row under the ticked videos, and on the Compare page. Each press turns the picture a quarter to the right; the fourth press brings it back. The small picture turns with it, the Compare page shows both videos turned, and the queue line says “turned right”, “upside down” or “turned left”.",
+            "After the run, “Compare old and new” shows the old picture turned the same way as the new one, so the two lie on each other.",
+            "Join: a joined video is not turned and is no time-lapse — the videos go in as they are, and the Join page says so when one of them was turned or set to a time-lapse.",
+            "Time-lapse: “Time-lapse” beside Turn, with 2×, 4× and 8× as fast, and “Normal speed” to take it back. The menu says how long the video will be. A time-lapse has no sound, and it is offered as long as at least two seconds are left. The sizes show what the shorter video will weigh.",
+            "A still picture as a photo: “Still picture” opens the Compare page; put the play line on the moment and press “Save still picture”. It is saved as a photo with the video’s date and place: in Photos for a video from Photos, beside the new files for a file. A line says where it went.",
+            "Mac: every new file gets the Finder tag “Compressed”, so the Finder can list all of them. Settings › New files in the Finder › Finder tag “Compressed”; on from the start.",
+            "Mac: the app’s line as the Finder comment of every new file, to read in Get Info: “AMS Video Compress: iPhone · 412 MB → 96 MB · 29 Dec 2026”. The Mac asks once whether the app may tell the Finder. Settings › New files in the Finder; on from the start.",
+            "Mac: the new file beside the old one. Settings › New files in the Finder › “Save beside the old video”; off from the start. With it on, a new file is saved in the old video’s folder, where the app may write there (a folder or disk it looks through). Where it may not, the file goes to the folder for new files as before, and the queue line says so.",
+            "Mac: right-click in the Finder. Right-click one or more videos, then Services › “Make Video Smaller”, with the size: Best, iPad, iPhone, Memory, or “Choose Size…”, which opens the app with the videos ticked. The Mac may list them only after the app was opened once; they can be switched on under System Settings › Keyboard › Keyboard Shortcuts › Services.",
+            "Mac: a key for everything. Every action has its place in the menu bar with its key, and ⇧⌘? opens the window “All keys”. Among them: ⌘O add videos, ⌘F search, ⌘A tick all, ⇧⌘A untick all, ↑ ↓ move through the list, Return ticks, ⌘1 to ⌘9 the sizes, ⌘↩ add to queue, ⌘E Compare, ⌘R name, ⇧⌘R turn, ⇧⌘L time-lapse, ⌘J join, ⌘T test minute, ⌘P pause, ⌘. stop, ⌘Y History.",
+            "Mac: the space bar shows the video. With the arrow keys on a video in the list, Space opens it to play; Space or Escape closes it.",
+            "Second copies that wait, said once: while the disk for second copies is away, ONE gold line stands at the top of the queue: “Second copy: 3 waiting · connect Backup”. Before, the same words stood under every single video.",
+            "History by month: every month has its heading with what it adds up to, “December 2026 · 14 new videos · 2.1 GB saved”.",
+            "“Ask again”, with a choice of when: at “Remove the old videos?” three buttons stand under “Or ask again”: Tomorrow, In a week, In a month. Before, there was only “Ask again in a week”. The reminder on that day says when the videos were made.",
+        ], changed: [
+            "The size cards are calm: white (dark at night) with the size’s colour as a tile. The chosen size has a soft wash and a line in its colour and a full tick. Before, all nine cards were filled with their colour.",
+            "“Recommended” stands in amber. Before, it was white on the size’s colour.",
+            "Buttons have clear weights. Full colour: only the main button of a page. A soft fill of its colour: the other things you can do. A soft fill with a line around it: the one that is switched on (the sorting, Slide, Turned right, a time-lapse). A thin grey line: one that is not chosen. Before, almost every button was full colour.",
+            "One tick, one meaning: a blue tick is something you chose (a video, a size); a green tick in a circle is a video that is made. Before, both came in several colours. The cross that takes a size out of the queue is a quiet grey ring.",
+            "Settings: the rows of a part share one surface with thin lines between them, and their symbols are smaller. Before, every row was its own card, 50 points tall; now a row is about 40.",
+            "The sizes on the Compare page are as wide as their words, in one row on the Mac. Before, nine wide boxes in two rows.",
+            "Mac: “Add videos” is a small button at the left under the list, and the two “Show my videos…” buttons are small once videos are listed. Before, all three were bars as wide as the column. “Add to queue” is now the only big button of the window.",
+            "Mac: the lists have the same right edge as what stands above and under them. Before, with a mouse connected, the Mac kept 15 points for its scroll bar and the lists stood narrower.",
+            "The grey second lines are a little darker by day, and the second line of a size is never shrunk: when it does not fit, it drops its last part.",
+            "Mac: the keys of the main buttons stand inside them (Add videos ⌘O, Tick all ⌘A, Add to queue ⌘↩, History ⌘Y, and Play, Cancel and Use on the Compare page). The keys of the small tools show when the pointer rests on them.",
+            "Buttons and rows answer the pointer on the Mac: they lighten under it and give a little when pressed. Pages change with a short fade.",
+            "A ticked video stands in a soft blue with a blue line. The video the arrow keys are on has a thicker blue line.",
+            "Empty lists and waiting lines look the same everywhere: a round tile with a symbol and one sentence; a small turning ring with what the app is doing.",
+            "The lines of the queue are soft in their size’s colour and fill up in it while the video is made. Before, they were full colour with white words.",
+            "The tools under the ticked videos are one wrapping row: Compare, Cut, Turn, Time-lapse, Still picture, Name, Join, Test minute. Before, two rows of fixed buttons.",
+            "The “Now:” line also says the edits of the video in front: “Now: 4K · H.264 · MOV · turned right · 4× time-lapse”.",
+            "A turned video or a time-lapse is made even when it is not smaller than the old one: you asked for the change, not only for the weight.",
+            "For a time-lapse the card after the run says “Time-lapse: the whole video is only in the old one”, and the old video is not ticked for removal by itself. Compare old and new is not offered for it: the two do not run at the same speed.",
+            "History, Removed old videos and “Not listed, and why” have the same head: the title at the left, Done at the right.",
+        ], fixed: [
+            "“Name all” with hundreds of videos was slow: the list of the queue was written to the disk once for every video. Now it is written once.",
+            "A long History held up the start of the app: it was read before the window showed. Now it is read beside, and the window is there at once.",
+            "The small buttons on the card after the run stood at the left when they did not fit in one row. Now each row stands in the middle, like the rest of the card.",
+            "The reminder for “Ask again” always said “a week ago”. It now says the time you chose.",
+        ]),
         Entry(version: "0.7", date: "29 Dec 2026", new: [
             "After the run: your 11 picks of 28 Dec.",
             "Buttons on every finished video: Name, Compare, Show and Share stand under each new video on the card after the run, and on its Done card in the queue while the other videos of the run are still being made. At “Remove the old videos?” the button “Back to the new videos” shows them again. After both questions, Show and Share are in the History.",

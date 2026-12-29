@@ -63,6 +63,28 @@ final class VideoUITests: XCTestCase {
         see(a.staticTexts["history-sum"].firstMatch); see(a.buttons.matching(identifier: "history-show").firstMatch)
         a.buttons["history-done"].tap()
     }
+    /// 0.8: turn and time-lapse on the size page, the three days of "Ask again", and History by month.
+    func testEditsAndAskAgain() {
+        let a = start(["-open:size", "-sizes:memory"])
+        let turn = a.buttons["tool-turn"]; see(turn); XCTAssertEqual(turn.label, "Turn")
+        turn.tap(); XCTAssertEqual(a.buttons["tool-turn"].label, "Turned right")
+        XCTAssertTrue(a.staticTexts["format-now"].label.contains("turned right"))
+        for _ in 0..<3 { a.buttons["tool-turn"].tap() }
+        XCTAssertEqual(a.buttons["tool-turn"].label, "Turn")
+        see(a.buttons["tool-fast"]); see(a.buttons["tool-still"])
+        a.buttons["tool-turn"].tap(); a.buttons["add-to-queue"].tap()
+        see(a.staticTexts["question-show"], 360); a.buttons["show-no"].tap()
+        see(a.staticTexts["question-remove"])
+        for id in ["remove-later-tomorrow", "remove-later", "remove-later-month"] { see(a.buttons[id]) }
+        a.buttons["remove-later-month"].tap()
+        XCTAssertTrue(a.staticTexts["question-remove"].waitForNonExistence(timeout: 5))
+        #if os(iOS)
+        if a.tabBars.buttons["Queue"].exists { a.tabBars.buttons["Queue"].tap() }
+        #endif
+        see(a.buttons["later-now"])
+        a.buttons["open-history"].tap()
+        see(a.descendants(matching: .any).matching(identifier: "history-month").firstMatch); a.buttons["history-done"].tap()
+    }
     /// 0.5: the search narrows the list, one button ticks what is listed, Clear brings everything back, and a sorting is chosen.
     func testSearchTickAllAndFilters() {
         let a = start(["-none"])

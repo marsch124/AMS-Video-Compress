@@ -75,10 +75,18 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var askAt: Date?
     /// 0.7: the path of the second copy of the new video (Settings › Second copy).
     public var second: String?
+    /// 0.8: the picture is turned by this many quarters to the right (1, 2, 3); nil = as it is.
+    public var turn: Int?
+    /// 0.8, time-lapse: the video runs this many times as fast (2, 4, 8), without sound; nil = normal speed.
+    public var fast: Int?
     /// A size that was tried again and the run it came from belong together.
     public var family: UUID { origin ?? run }
     /// The user wants this one made even when it does not get smaller.
     public var isCutOrJoined: Bool { clips.count > 1 || clips.contains { $0.from > 0 || $0.to != nil } }
+    /// 0.8: cut, joined, turned or a time-lapse: made also when nothing is won.
+    public var isEdited: Bool { isCutOrJoined || (turn ?? 0) % 4 != 0 || (fast ?? 1) > 1 }
+    /// 0.8: the new video is not the whole old one (cut, or a time-lapse), so its old video is never ticked for removal by the app.
+    public var isPartOnly: Bool { (fast ?? 1) > 1 || clips.contains { $0.from > 0 || $0.to != nil } }
     public init(id: UUID = UUID(), run: UUID, clips: [Clip], name: String, tags: [String], choice: SizeChoice, limitMB: Int, oldBytes: Int64, planBytes: Int64) {
         self.id = id; self.run = run; self.clips = clips; self.name = name; self.tags = tags; self.choice = choice
         self.limitMB = limitMB; self.oldBytes = oldBytes; self.planBytes = planBytes

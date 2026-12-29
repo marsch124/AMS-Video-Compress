@@ -12,11 +12,12 @@ struct MadeTools: View {
         let show = app.showWord(made)
         Flow(gap: 5) {
             // The new video can still get its name and tags now that it is made.
-            Button { app.sheet = .nameJob(j.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).accessibilityIdentifier("after-name")
+            Button { app.sheet = .nameJob(j.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown, soft: true)).disabled(app.renaming).accessibilityIdentifier("after-name")
             // Old and new side by side: while the old one is there, and for a video made from one old video.
-            if j.clips.count == 1, j.oldGone?.isEmpty != false { Button { app.sheet = .compareJob(j.id) } label: { SymbolLabel("Compare", "rectangle.split.2x1.fill") }.buttonStyle(Pill(colour: Look.act)).disabled(app.renaming).help("The old and the new video, side by side").accessibilityIdentifier("after-compare") }
-            Button { app.show(made) } label: { SymbolLabel(show.word, show.symbol) }.buttonStyle(Pill(colour: show.colour)).disabled(app.renaming).accessibilityIdentifier("after-show")
-            Button { app.share(made, name: j.name) } label: { SymbolLabel(app.sharing == made ? "Getting ready…" : "Share", "square.and.arrow.up") }.buttonStyle(Pill(colour: Look.plum)).disabled(app.renaming || app.sharing != nil).accessibilityIdentifier("after-share")
+            // (0.8: not for a time-lapse: the two do not run at the same speed.)
+            if j.clips.count == 1, j.oldGone?.isEmpty != false, (j.fast ?? 1) == 1 { Button { app.sheet = .compareJob(j.id) } label: { SymbolLabel("Compare", "rectangle.split.2x1.fill") }.buttonStyle(Pill(colour: Look.act, soft: true)).disabled(app.renaming).help("The old and the new video, side by side").accessibilityIdentifier("after-compare") }
+            Button { app.show(made) } label: { SymbolLabel(show.word, show.symbol) }.buttonStyle(Pill(colour: show.colour, soft: true)).disabled(app.renaming).accessibilityIdentifier("after-show")
+            Button { app.share(made, name: j.name) } label: { SymbolLabel(app.sharing == made ? "Getting ready…" : "Share", "square.and.arrow.up") }.buttonStyle(Pill(colour: Look.plum, soft: true)).disabled(app.renaming || app.sharing != nil).accessibilityIdentifier("after-share")
         }
     }
 }
@@ -43,36 +44,46 @@ struct HistorySheet: View {
         // (A test minute is a new video too; only the weights leave it out, as nothing old is replaced by it.)
         let runs = app.history, videos = runs.reduce(0) { $0 + $1.videos.count }, was = runs.reduce(Int64(0)) { $0 + $1.oldBytes }
         VStack(spacing: 7) {
-            HStack {
-                Text("History").font(.title3.bold()); Spacer()
-                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("history-done")
-            }
+            DoneHead(title: "History", id: "history-done") { dismiss() }
             if runs.isEmpty {
-                VStack(spacing: 8) { Image(systemName: "text.book.closed.fill").font(.system(size: 38)).foregroundStyle(Look.violet); Text("No run yet.").font(.headline); Text("Every run that makes a video is listed here, on this device.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }.frame(maxWidth: .infinity, minHeight: 130).card(8)
+                Empty(symbol: "text.book.closed.fill", colour: Look.violet, title: "No run yet.", line: "Every run that makes a video is listed here, on this device.").card(8)
                 Spacer(minLength: 0)
             } else {
                 Hero(symbol: "text.book.closed.fill", big: "\(runs.count) \(runs.count == 1 ? "run" : "runs") · \(videos) new \(videos == 1 ? "video" : "videos")",
                      small: was > 0 ? "\(Words.size(was)) became \(Words.size(runs.reduce(0) { $0 + $1.newBytes })) · on this device" : "On this device").accessibilityElement(children: .combine).accessibilityIdentifier("history-sum")
-                ScrollView { LazyVStack(spacing: 6) {
-                    ForEach(runs) { run($0) }
-                    Button { asking = true } label: { SymbolLabel("Clear the history", "xmark.circle.fill") }.buttonStyle(Pill(colour: Look.plum, filled: false)).help("Empties this list. No video is touched.").accessibilityIdentifier("history-clear")
+                Scroll { LazyVStack(spacing: 6) {
+                    // 0.8: under a heading for each month, with what the month adds up to.
+                    ForEach(History.months(runs)) { m in
+                        month(m)
+                        ForEach(m.runs) { run($0) }
+                    }
+                    Button { asking = true } label: { SymbolLabel("Clear the history", "xmark.circle.fill") }.buttonStyle(Pill(colour: Look.plum, soft: true)).help("Empties this list. No video is touched.").accessibilityIdentifier("history-clear")
                 } }
             }
-        }.padding(10).background(Look.page).macSheet(640, 640).boxID("history")
+        }.paper().macSheet(640, 640).boxID("history")
         .onAppear { app.lookAtHistory() }
         .alert("Clear the history?", isPresented: $asking) {
             Button("Clear", role: .destructive) { app.clearHistory() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The list is emptied. No video is touched.") }
     }
+    private func month(_ m: PastMonth) -> some View {
+        let parts = History.heading(m).components(separatedBy: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(parts[0]).font(Look.section)
+            Text(parts.dropFirst().joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 4).padding(.top, 4).accessibilityElement(children: .combine).accessibilityIdentifier("history-month").accessibilityAddTraits(.isHeader)
+    }
     private func run(_ r: Past) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(r.day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year().hour().minute())).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 2)
-                if r.olds > 0 { Text("\(Words.size(r.oldBytes)) became \(Words.size(r.newBytes))").font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).foregroundStyle(Look.ink(Look.green, scheme)) }
+                if r.olds > 0 { Text("\(Words.size(r.oldBytes)) became \(Words.size(r.newBytes))").font(.subheadline.weight(.medium)).monospacedDigit().lineLimit(1).foregroundStyle(Look.ink(Look.green, scheme)) }
             }
-            ForEach(r.videos) { video($0) }
+            // (One surface for a run; its videos are parted by a hairline, not by boxes in a box.)
+            ForEach(r.videos) { v in Rectangle().fill(Look.line).frame(height: 1); video(v) }
         }.card(7).accessibilityElement(children: .contain).accessibilityIdentifier("history-run")
     }
     private func video(_ v: PastVideo) -> some View {
@@ -91,12 +102,12 @@ struct HistorySheet: View {
             if let made = v.made, there == true {
                 let show = app.showWord(made)
                 Flow(gap: 5) {
-                    Button { app.show(made) } label: { SymbolLabel(show.word, show.symbol) }.buttonStyle(Pill(colour: show.colour)).accessibilityIdentifier("history-show")
-                    Button { app.share(made, name: v.name) } label: { SymbolLabel(app.sharing == made ? "Getting ready…" : "Share", "square.and.arrow.up") }.buttonStyle(Pill(colour: Look.plum)).disabled(app.sharing != nil).accessibilityIdentifier("history-share")
+                    Button { app.show(made) } label: { SymbolLabel(show.word, show.symbol) }.buttonStyle(Pill(colour: show.colour, soft: true)).accessibilityIdentifier("history-show")
+                    Button { app.share(made, name: v.name) } label: { SymbolLabel(app.sharing == made ? "Getting ready…" : "Share", "square.and.arrow.up") }.buttonStyle(Pill(colour: Look.plum, soft: true)).disabled(app.sharing != nil).accessibilityIdentifier("history-share")
                 }
             } else if v.made != nil, app.historyUnsure.contains(v.id) { Text("Cannot be reached now: its disk is not connected, or Photos may not show it.").font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityIdentifier("history-unsure") }
             else if there == false { Text("The new video is no longer where it was saved.").font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityIdentifier("history-away") }
-        }.padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Look.page, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }.padding(.vertical, 1).frame(maxWidth: .infinity, alignment: .leading)
     }
     private func folderWord(_ path: String) -> String {
         #if os(macOS)
@@ -118,32 +129,29 @@ struct GoneSheet: View {
     var body: some View {
         let photos = app.goneLog.filter { $0.how == .photos }, trash = app.goneLog.filter { $0.how == .trash }
         VStack(spacing: 7) {
-            HStack {
-                Text("Removed old videos").font(.title3.bold()); Spacer()
-                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("kept-done")
-            }
+            DoneHead(title: "Removed old videos", id: "kept-done") { dismiss() }
             if let said { Text(said).font(.subheadline).card(7).accessibilityIdentifier("kept-said") }
-            ScrollView { VStack(spacing: 5) {
+            Scroll { VStack(spacing: 5) {
                 if photos.isEmpty, trash.isEmpty, keptCount == 0 {
-                    VStack(spacing: 8) { Image(systemName: "clock.arrow.circlepath").font(.system(size: 38)).foregroundStyle(Look.brown); Text("No old video was removed yet.").font(.headline); Text("When you remove old videos after a run, they are listed here with the way to get them back.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }.frame(maxWidth: .infinity, minHeight: 130).card(8)
+                    Empty(symbol: "clock.arrow.circlepath", colour: Look.brown, title: "No old video was removed yet.", line: "When you remove old videos after a run, they are listed here with the way to get them back.").card(8)
                 }
                 kept
                 if !photos.isEmpty {
                     Heading(word: "In Photos · \(photos.count)", symbol: "photo.on.rectangle", colour: Look.green)
-                    how(photosWay) { Button { app.openPhotos() } label: { SymbolLabel("Open Photos", "photo.on.rectangle") }.buttonStyle(Pill(colour: Look.green)).fixedSize().accessibilityIdentifier("gone-open-photos") }
+                    how(photosWay) { Button { app.openPhotos() } label: { SymbolLabel("Open Photos", "photo.on.rectangle") }.buttonStyle(Pill(colour: Look.green, soft: true)).fixedSize().accessibilityIdentifier("gone-open-photos") }
                     ForEach(photos) { row($0, Look.green) }
                 }
                 if !trash.isEmpty {
                     Heading(word: "\(trashWord) · \(trash.count)", symbol: "trash.fill", colour: Look.plum)
                     how(trashWay) {
                         #if os(macOS)
-                        Button { openTrash() } label: { SymbolLabel("Open the Trash", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, filled: false)).fixedSize().accessibilityIdentifier("gone-open-trash")
+                        Button { openTrash() } label: { SymbolLabel("Open the Trash", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, soft: true)).fixedSize().accessibilityIdentifier("gone-open-trash")
                         #endif
                     }
                     ForEach(trash) { row($0, Look.plum) }
                 }
             } }
-        }.padding(10).background(Look.page).macSheet(620, 560).boxID("kept")
+        }.paper().macSheet(620, 560).boxID("kept")
         .onAppear { app.refreshKept() }
         #if os(macOS)
         .alert("Remove all now?", isPresented: $asking) {
@@ -213,7 +221,7 @@ struct GoneSheet: View {
         if !app.keptOld.isEmpty {
             Heading(word: "Kept in the app · \(app.keptOld.count) · \(Words.size(app.keptBytes))", symbol: "clock.arrow.circlepath", colour: Look.brown)
             how("Old files you removed wait here for \(Trust.keepDays) days, then go to the Trash. Put back returns one to its folder.") {
-                if app.keptOld.count > 1 { Button { asking = true } label: { SymbolLabel("Remove all now", "trash.fill") }.buttonStyle(Pill(colour: Look.plum)).fixedSize().accessibilityIdentifier("kept-remove-all") }
+                if app.keptOld.count > 1 { Button { asking = true } label: { SymbolLabel("Remove all now", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, soft: true)).fixedSize().accessibilityIdentifier("kept-remove-all") }
             }
             ForEach(app.keptOld) { k in
                 let days = Words.daysLeft(since: k.day), from = k.from.isEmpty ? "" : " · from \(URL(fileURLWithPath: k.from).deletingLastPathComponent().lastPathComponent)"
@@ -224,8 +232,8 @@ struct GoneSheet: View {
                         Text("\(Words.size(k.bytes))\(from) · to the Trash \(days == "today" ? "today" : "in " + days)").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 2)
-                    Button { said = app.putBack(k) } label: { SymbolLabel("Put back", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act)).fixedSize().accessibilityIdentifier("kept-back")
-                    Button { said = app.removeKept([k]) } label: { SymbolLabel("Remove now", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, filled: false)).fixedSize().help("To the Trash, now").accessibilityIdentifier("kept-remove")
+                    Button { said = app.putBack(k) } label: { SymbolLabel("Put back", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act, soft: true)).fixedSize().accessibilityIdentifier("kept-back")
+                    Button { said = app.removeKept([k]) } label: { SymbolLabel("Remove now", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, soft: true)).fixedSize().help("To the Trash, now").accessibilityIdentifier("kept-remove")
                 }.card(6)
             }
         }
@@ -253,14 +261,14 @@ struct NameRunSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) { Badge(symbol: "number", colour: Look.brown); Text("After the name").font(.headline) }
                 HStack(spacing: 6) {
-                    Button { then = .number } label: { SymbolLabel("A number", "number") }.buttonStyle(Pill(colour: Look.brown, filled: then == .number, big: true, wide: true)).accessibilityIdentifier("run-number").accessibilityAddTraits(then == .number ? .isSelected : [])
-                    Button { then = .day } label: { SymbolLabel("The day", "calendar") }.buttonStyle(Pill(colour: Look.blue, filled: then == .day, big: true, wide: true)).accessibilityIdentifier("run-day").accessibilityAddTraits(then == .day ? .isSelected : [])
+                    Button { then = .number } label: { SymbolLabel("A number", "number") }.buttonStyle(Pill(colour: Look.brown, big: true, wide: true, chosen: then == .number)).accessibilityIdentifier("run-number").accessibilityAddTraits(then == .number ? .isSelected : [])
+                    Button { then = .day } label: { SymbolLabel("The day", "calendar") }.buttonStyle(Pill(colour: Look.blue, big: true, wide: true, chosen: then == .day)).accessibilityIdentifier("run-day").accessibilityAddTraits(then == .day ? .isSelected : [])
                 }
                 Text(then == .number ? "The oldest video is number 1. Each size keeps its word at the end." : "The day each video was made, written so that the names sort by time. Each size keeps its word at the end.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.card(7)
             if inPhotos { Text("Photos cannot rename a saved video: the app saves each one once more under its new name and removes the first copies. Photos asks once to allow that.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("run-name-hint") }
             Heading(word: "The new names", symbol: "tag.fill", colour: Look.brown)
-            ScrollView { LazyVStack(spacing: 5) { ForEach(Array(zip(videos, names)), id: \.0.id) { v, n in
+            Scroll { LazyVStack(spacing: 5) { ForEach(Array(zip(videos, names)), id: \.0.id) { v, n in
                 HStack(spacing: 8) {
                     if let c = v.jobs[0].clips.first { Thumb(place: c.place, id: c.id) }
                     VStack(alignment: .leading, spacing: 1) {
@@ -270,7 +278,7 @@ struct NameRunSheet: View {
                     Spacer(minLength: 0)
                 }.card(5)
             } } }
-        }.padding(10).background(Look.page).macSheet(480, 600).boxID("name-run")
+        }.paper().macSheet(480, 600).boxID("name-run")
     }
 }
 
@@ -361,11 +369,11 @@ struct PairSheet: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Text(m.job.name).font(.title3.bold()).lineLimit(1)
+                Text(m.job.name).font(Look.title).lineLimit(1)
                 Spacer(minLength: 4)
-                Button { side = true } label: { SymbolLabel(wide ? "Side by side" : "Both", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, filled: side)).accessibilityIdentifier("pair-side")
-                Button { side = false } label: { SymbolLabel("Slide", "rectangle.righthalf.inset.filled") }.buttonStyle(Pill(colour: Look.act, filled: !side)).accessibilityIdentifier("pair-slide")
-                Button { zoom = zoom >= 4 ? 1 : zoom * 2; if zoom == 1 { pan = .zero; panStart = .zero } } label: { SymbolLabel("\(Int(zoom * 100))%", "plus.magnifyingglass") }.buttonStyle(Pill(colour: Look.brown)).accessibilityLabel("Zoom \(Int(zoom * 100)) per cent").accessibilityIdentifier("pair-zoom")
+                Button { side = true } label: { SymbolLabel(wide ? "Side by side" : "Both", "rectangle.split.2x1") }.buttonStyle(Pill(colour: Look.act, chosen: side)).accessibilityIdentifier("pair-side")
+                Button { side = false } label: { SymbolLabel("Slide", "rectangle.righthalf.inset.filled") }.buttonStyle(Pill(colour: Look.act, chosen: !side)).accessibilityIdentifier("pair-slide")
+                Button { zoom = zoom >= 4 ? 1 : zoom * 2; if zoom == 1 { pan = .zero; panStart = .zero } } label: { SymbolLabel("\(Int(zoom * 100))%", "plus.magnifyingglass") }.buttonStyle(Pill(colour: Look.brown, soft: true)).accessibilityLabel("Zoom \(Int(zoom * 100)) per cent").accessibilityIdentifier("pair-zoom")
                 if wide { done }
             }
             pictures
@@ -376,7 +384,7 @@ struct PairSheet: View {
             }
             if !wide { HStack { Spacer(); done } }
         }
-        .padding(10).background(Look.page).macSheet(1000, 660).boxID("pair")
+        .paper().macSheet(1000, 660).boxID("pair")
         .task { await m.start() }
         .onDisappear { m.close() }
     }
@@ -388,9 +396,9 @@ struct PairSheet: View {
                 if side {
                     let up = !wide && m.ratio > 1
                     let l = up ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 3))
-                    l { picture(m.old).overlay(alignment: .topLeading) { oldLabel }; picture(m.new).overlay(alignment: .topTrailing) { newLabel } }
+                    l { picture(m.old, turned).overlay(alignment: .topLeading) { oldLabel }; picture(m.new).overlay(alignment: .topTrailing) { newLabel } }
                 } else {
-                    picture(m.old)
+                    picture(m.old, turned)
                     if m.ready { picture(m.new).mask(alignment: .trailing) { Rectangle().frame(width: g.size.width * (1 - line)) } }
                     oldLabel.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     newLabel.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -409,8 +417,10 @@ struct PairSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(minHeight: 200)
     }
-    private func picture(_ p: AVPlayer) -> some View {
-        Picture(player: p).scaleEffect(zoom).offset(pan).clipped().contentShape(Rectangle())
+    /// The old video is shown turned the way the new one was made, so the two lie on each other.
+    private var turned: Int { Edits.turns(m.job.turn ?? 0) }
+    private func picture(_ p: AVPlayer, _ quarters: Int = 0) -> some View {
+        Picture(player: p, quarters: quarters).scaleEffect(zoom).offset(pan).clipped().contentShape(Rectangle())
             .gesture(DragGesture().onChanged { d in guard zoom > 1 else { return }; pan = CGSize(width: panStart.width + d.translation.width, height: panStart.height + d.translation.height) }.onEnded { _ in panStart = pan })
     }
     private func label(_ s: String, _ c: Color, _ sym: String?) -> some View {
