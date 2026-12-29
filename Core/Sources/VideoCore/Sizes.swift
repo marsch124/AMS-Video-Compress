@@ -174,6 +174,8 @@ public enum Words {
     /// "2.4 GB", "495 MB", "0.4 MB": decimal, as Photos and the Finder count.
     public static func size(_ bytes: Int64) -> String {
         let mb = Double(max(bytes, 0)) / 1_000_000
+        // 0.9: a very big library adds up to terabytes ("14.2 TB", not "14244 GB").
+        if mb >= 999_500 { return String(format: "%.1f TB", mb / 1_000_000) }
         if mb >= 99_950 { return String(format: "%.0f GB", mb / 1000) }
         if mb >= 999.5 { return String(format: "%.1f GB", mb / 1000) }
         if mb >= 9.95 || mb == 0 { return String(format: "%.0f MB", mb) }
