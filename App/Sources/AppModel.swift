@@ -33,7 +33,7 @@ struct Finding: Equatable, Codable {
 
 @MainActor @Observable
 final class AppModel {
-    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept, history, nameRun(UUID), compareJob(UUID), look(String), keys; var id: String { switch self { case .look(let i): "l" + i; case .keys: "keys"; case .history: "history"; case .nameRun(let i): "r" + i.uuidString; case .compareJob(let i): "c" + i.uuidString; case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept, history, nameRun(UUID), compareJob(UUID), look(String), keys, check, diary; var id: String { switch self { case .look(let i): "l" + i; case .keys: "keys"; case .check: "check"; case .diary: "diary"; case .history: "history"; case .nameRun(let i): "r" + i.uuidString; case .compareJob(let i): "c" + i.uuidString; case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
 
     var photoItems: [VideoItem] = [] { didSet { reindex() } }
     var fileItems: [VideoItem] = [] { didSet { reindex() } }

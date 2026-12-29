@@ -101,6 +101,8 @@ struct RootView: View {
             case .compareJob(let id): if let j = app.jobs.first(where: { $0.id == id }) { PairSheet(m: PairModel(j)) }
             case .look(let id): LookSheet(id: id)
             case .keys: KeysSheet()
+            case .check: CheckSheet()
+            case .diary: DiarySheet()
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
@@ -208,6 +210,8 @@ struct RootView: View {
         case "join": app.sheet = .join
         case "look": if let f = app.focus { app.cursor = f; app.sheet = .look(f) }
         case "keys": app.sheet = .keys
+        case "check": app.sheet = .check
+        case "diary": app.sheet = .diary
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
         case "filters": app.sheet = .filters

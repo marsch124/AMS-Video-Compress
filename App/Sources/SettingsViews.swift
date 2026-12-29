@@ -107,6 +107,13 @@ struct SettingsSheet: View {
         #endif
         return parts.isEmpty ? "None yet · how to get them back" : parts.joined(separator: " · ")
     }
+    /// 0.9: the app looks after itself: a check of the whole path on this device, and the diary of quiet failures.
+    @ViewBuilder private var checks: some View {
+        let n = Library.troubles().count
+        Heading(word: "Checks", symbol: "checkmark.shield.fill", colour: Look.green).containerValue(\.isHead, true)
+        row("checkmark.shield.fill", Look.green, "Check this \(Library.deviceWord)", CheckSheet.last ?? "An invented video goes through the whole path", "settings-check") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .check } }
+        row("exclamationmark.bubble.fill", Look.slate, "What went wrong", n == 0 ? "Nothing so far" : "\(n) \(n == 1 ? "line" : "lines") · what failed without a message", "settings-diary") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .diary } }
+    }
     @ViewBuilder private var home: some View {
         row("questionmark.circle.fill", Look.blue, "How it works", nil, "settings-guide") { page = .guide }
         row("sparkles", Look.violet, "What’s new", nil, "settings-news") { page = .news }
@@ -130,6 +137,7 @@ struct SettingsSheet: View {
         queue
         after
         still("externaldrive.fill", Look.indigo, "Saved so far, all devices", "\(Words.size(app.totals.bytes)) in \(app.totals.videos) videos")
+        checks
         let i = Bundle.main.infoDictionary
         Text("Version \(i?["CFBundleShortVersionString"] as? String ?? "?") (\(i?["CFBundleVersion"] as? String ?? "?"))").font(.subheadline).foregroundStyle(.secondary).padding(6).accessibilityIdentifier("version").containerValue(\.isHead, true)
     }

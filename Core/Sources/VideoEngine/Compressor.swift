@@ -433,15 +433,33 @@ public enum Compressor {
         return .broken(e.localizedDescription)
     }
 
-    /// Read the new video back: it must be as long as the old one, with picture and sound, and its last part must open.
+    /// Read the new video back: it must be as long as the old one, with picture and sound, and pictures from five places
+    /// along it must open (0.9, his pick 2 of 29 Dec 2026; before, only its last part was opened).
     private static func check(_ url: URL, seconds: Double, sound: Bool) async throws {
-        let a = AVURLAsset(url: url)
-        let long = try await a.load(.duration).seconds
-        let pictures = try await a.loadTracks(withMediaType: .video), sounds = try await a.loadTracks(withMediaType: .audio)
-        guard !pictures.isEmpty, abs(long - seconds) < max(0.6, seconds * 0.01), !sound || !sounds.isEmpty else { throw EngineError.broken("The new video was not whole, so it was thrown away.") }
+        guard await opens(AVURLAsset(url: url), seconds: seconds, sound: sound) else { throw EngineError.broken("The new video was not whole, so it was thrown away.") }
+    }
+    /// The places along a video where a picture is drawn to see that it opens: the beginning, a quarter, the middle,
+    /// three quarters, and its last part (a little before the end, where the last picture still stands).
+    public static func lookAt(_ long: Double) -> [Double] { [0, long * 0.25, long * 0.5, long * 0.75, max(0, long - 0.3)] }
+    /// 0.9: can this video really be opened? It has a picture (and sound, when `sound`), its length fits (when `seconds`
+    /// is given: within 0.6 s or one hundredth), and a picture can be drawn at each of the five places.
+    /// Also asked right before an old video is removed, of the new video that takes its place.
+    public static func opens(_ a: AVAsset, seconds: Double? = nil, sound: Bool = false) async -> Bool {
+        guard let long = try? await a.load(.duration).seconds, long.isFinite, long > 0,
+              let pictures = try? await a.loadTracks(withMediaType: .video), !pictures.isEmpty else { return false }
+        if let seconds, abs(long - seconds) >= max(0.6, seconds * 0.01) { return false }
+        if sound, ((try? await a.loadTracks(withMediaType: .audio)) ?? []).isEmpty { return false }
         let g = AVAssetImageGenerator(asset: a); g.maximumSize = CGSize(width: 64, height: 64)
-        g.requestedTimeToleranceBefore = CMTime(seconds: 3, preferredTimescale: 600)
-        _ = try await g.image(at: CMTime(seconds: max(0, long - 0.3), preferredTimescale: 600))
+        // Each place may give a picture from a little beside it, never from the next place: they are a quarter apart.
+        let near = CMTime(seconds: min(3, long / 12), preferredTimescale: 600)
+        let places = lookAt(long)
+        for (i, at) in places.enumerated() {
+            // The last place: the sound may run a moment longer than the picture, so a picture from up to 3 s before counts.
+            g.requestedTimeToleranceBefore = i == places.count - 1 ? CMTime(seconds: 3, preferredTimescale: 600) : near
+            g.requestedTimeToleranceAfter = near
+            guard (try? await g.image(at: CMTime(seconds: at, preferredTimescale: 600))) != nil else { return false }
+        }
+        return true
     }
 
     // MARK: Joining

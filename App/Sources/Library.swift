@@ -31,14 +31,7 @@ struct VideoItem: Identifiable, Equatable {
 /// An album in Photos that holds videos.
 struct Album: Identifiable, Equatable, Codable { let id: String, title: String, videos: Int }
 
-/// 0.6, Mac: an old file the app keeps for 30 days instead of sending it to the Trash at once.
-/// `from`: the path it had ("" when that is not known). `day`: when it was removed.
-struct KeptOld: Codable, Identifiable, Equatable { var id: UUID; var name: String; var from: String; var bytes: Int64; var day: Date }
-
-/// One new video this app made on this device, and the old ones it came from (0.5).
-/// `oldBytes`: the weight of each old one then, so another video that later lies at the same path is not taken for it.
-/// `newBytes`: the weight of the new file. `whole`: false for a cut video, which is no copy of the whole old one.
-struct Made: Codable, Equatable { var old: [String]; var new: Place; var word: String; var oldBytes: [Int64]? = nil; var newBytes: Int64? = nil; var whole: Bool? = nil }
+// (0.9: `KeptOld` and `Made`, the notes of kept old files and of made videos, live in Core/Notes.swift.)
 
 enum LibraryError: LocalizedError {
     case gone, cloud(String), folder, locked(String), away(String), noRoom(String), unsure

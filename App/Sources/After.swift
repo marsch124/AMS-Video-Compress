@@ -9,10 +9,7 @@ import UIKit
 // 0.7, after the run (his picks 14, 15, 16, 42, 43, 44, 45, 46, 47, 49, 50 of 28 Dec 2026):
 // what the app keeps and does for them. The rules are in Core (After.swift), the pages in AfterViews.swift.
 
-/// A new video whose second copy is still to be made (49).
-struct SecondOwed: Codable, Equatable, Identifiable, Sendable { var id: UUID; var place: Place; var name: String; var day: Date }
-/// The ticks of one run's card after the run, kept between starts: a question that comes back in a week must not tick again what was unticked.
-struct Ticks: Codable, Sendable { var run: UUID; var off: [Place]; var said: [Place] }
+// (0.9: `SecondOwed` and `Ticks`, the notes of this part, live in Core/Notes.swift.)
 
 extension Library {
     // MARK: Small notes on the device: history, removed old videos, second copies still to make

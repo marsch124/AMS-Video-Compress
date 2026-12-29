@@ -42,6 +42,25 @@ public enum Trust {
         return (level * 100).rounded() <= (lowBattery * 100).rounded()
     }
 
+    /// 0.9, "Pause when hot" (his pick 4 of 29 Dec 2026). The device says how hot it is in four steps:
+    /// 0 normal, 1 warm, 2 hot, 3 very hot. From "hot" on the queue waits; back at "warm" or cooler it goes on.
+    /// (At "hot" the system already slows everything down, so making videos gains little and heats more.)
+    public static let hotFrom = 2
+    public static func tooHot(_ heat: Int) -> Bool { heat >= hotFrom }
+    /// The word for a heat step on the waiting card.
+    public static func heatWord(_ heat: Int) -> String { heat >= 3 ? "very hot" : heat == 2 ? "hot" : heat == 1 ? "warm" : "cool" }
+
+    /// 0.9, his pick 5: may a new video of this weight land on this disk? `free` = the room on it, `biggest` = the
+    /// biggest file its format takes (an old-style disk: 4 GB less one byte); nil = not known, which never refuses.
+    /// The same 50 MB of air as the second copy asks for.
+    public enum Landing: Equatable, Sendable { case fine, full, tooBigForDisk }
+    public static let landingAir: Int64 = 50_000_000
+    public static func landing(bytes: Int64, free: Int64?, biggest: Int64?) -> Landing {
+        if let biggest, biggest > 0, bytes > biggest { return .tooBigForDisk }
+        if let free, free > 0, free < bytes + landingAir { return .full }
+        return .fine
+    }
+
     /// The line under a finished video: "Date, place and length kept"; what the old one never had is said, what was lost comes first.
     public static func line(_ k: Kept) -> String {
         var kept: [String] = [], lost: [String] = [], none: [String] = []
