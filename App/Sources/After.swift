@@ -19,6 +19,8 @@ extension Library {
     /// (0.9: a note that cannot be written says so in the diary; one that cannot be read is set aside and its copy from the last start is used.)
     private static func write<T: Encodable & Sendable>(_ v: T, to f: URL, _ name: String) { pen.async { do { try JSONEncoder().encode(v).write(to: f, options: .atomic) } catch { notKept(name, error) } } }
     private static func read<T: Decodable>(_ f: URL, _ name: String) -> [T] { open([T].self, f, name).value ?? [] }
+    /// 0.9: the marks "being saved" of these videos go, behind the notes that are being written just now, never before them.
+    static func settled(_ jobs: [UUID]) { if !jobs.isEmpty { pen.async { for j in jobs { saving(j, nil) } } } }
     /// Tests and pictures keep their own notes.
     private static func note(_ n: String) -> URL { support.appendingPathComponent(LaunchArg.has("-demo") ? n + "-demo.json" : n + ".json") }
     static func historyList() -> [Past] { read(note("history"), "the History") }
@@ -108,6 +110,7 @@ extension Library {
             let u = url(b, path: path); let h = u.startAccessingSecurityScopedResource(); defer { if h { u.stopAccessingSecurityScopedResource() } }
             guard fm.fileExists(atPath: u.path), !inTrash(u) else { throw LibraryError.gone }
             try fm.copyItem(at: u, to: half)
+            Plug.at("copy")   // (pull-the-plug test: the second copy lies in its folder under its hidden name)
         case .photos(let id):
             guard let a = photo(id), let r = resource(a) else { throw LibraryError.gone }
             let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = true
@@ -117,9 +120,14 @@ extension Library {
         // The whole video must have arrived: a disk pulled out in the middle leaves a short file.
         let got = ((try? fm.attributesOfItem(atPath: half.path)[.size]) as? NSNumber)?.int64Value ?? 0
         guard got > 0, weight == 0 || got == weight else { throw LibraryError.away(label) }
+        // 0.9 (pull-the-plug test): a file of that name that is this very video, byte for byte, is the copy already (the app
+        // was ended right after making it, before it was written down). Before, a second one was put beside it with a number.
+        let named = folder.appendingPathComponent(stem + ".mov")
+        if fm.fileExists(atPath: named.path), sameBytes(half, named) { return named }
         let free = Words.freeName(stem) { fm.fileExists(atPath: folder.appendingPathComponent($0 + ".mov").path) }
         let out = folder.appendingPathComponent(free + ".mov")
         try fm.moveItem(at: half, to: out)
+        Plug.at("copied")   // (pull-the-plug test: the second copy has its real name; nothing is written down yet)
         return out
     }
     /// The second copy gets the new name of its video. Gives its path now; nil when it could not be renamed (the disk is away).
@@ -185,6 +193,8 @@ extension AppModel {
                 self.historyWaits = nil
                 self.history = waits.reduce(read) { $1($0) }
                 if !waits.isEmpty { Library.keep(history: self.history) }
+                // 0.9: the notes of the videos an earlier run was saving are written by now: their marks go.
+                Library.settled(self.staleMarks); self.staleMarks = []
                 if case .history = self.sheet { self.lookAtHistory() }
             }
         }

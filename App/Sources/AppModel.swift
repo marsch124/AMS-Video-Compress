@@ -132,17 +132,17 @@ final class AppModel {
     /// 0.8: read away from the screen at the start (a long history held the first picture up); see `changeHistory`.
     var history: [Past] = []
     /// What was to be written into the history before it was read; nil once it is read.
-    @ObservationIgnored var historyWaits: [([Past]) -> [Past]]? = AppModel.isDemo ? nil : []
+    @ObservationIgnored var historyWaits: [([Past]) -> [Past]]? = AppModel.fresh ? nil : []
     /// Which new videos of the history are still where they were saved; nil until the page has looked.
     var historyThere: Set<UUID>?
     /// New videos of the history of which the app cannot tell now whether they are there (Photos may not be asked, a disk is away).
     var historyUnsure: Set<UUID> = []
     /// Old videos removed through the app that went to Photos' Recently Deleted or to the Trash (50).
-    var goneLog: [Gone] = AppModel.isDemo ? [] : Library.goneList()
+    var goneLog: [Gone] = AppModel.fresh ? [] : Library.goneList()
     /// The name of the folder or disk for second copies (49); nil = off.
     var secondName: String? = Library.secondName()
     /// New videos whose second copy is still to be made, the one being copied just now, and why the last one failed.
-    var secondOwed: [SecondOwed] = AppModel.isDemo ? [] : Library.owedList()
+    var secondOwed: [SecondOwed] = AppModel.fresh ? [] : Library.owedList()
     var secondBusy: UUID?
     var secondFault: String?
     /// 0.8: the folder or disk for second copies is not there now: one line at the top of the queue says so.
@@ -191,16 +191,20 @@ final class AppModel {
     private var activity: NSObjectProtocol?
     private let jobsFile = Library.support.appendingPathComponent(LaunchArg.has("-demo") ? "queue-demo.json" : "queue.json")
     static let isDemo = LaunchArg.has("-demo")
+    /// Tests and pictures start without the notes of an earlier run. Not with `-keepqueue` (0.9, the pull-the-plug test):
+    /// then a test copy starts as the real app does. It reads its own notes again (the queue, the new videos it made, the old
+    /// files it keeps, the removed ones, the second copies still owed, the ticks, the History) and clears half-made files away.
+    static let fresh = isDemo && !LaunchArg.has("-keepqueue")
     private var cloud: NSUbiquitousKeyValueStore? { AppModel.isDemo ? nil : .default }
 
     init() {
         #if os(macOS)
         openMacFolders()   // before the queue: its files may lie in them
         #endif
-        var found: [UUID] = []
+        var found: [UUID] = [], renamed: [(id: UUID, was: Place)] = []
         // 0.9: a queue that cannot be read is set aside, never written over, and its copy from the last start is used.
         // (`-keepqueue` with `-demo`: tests that end the app in the middle read their own queue again, as the real app does.)
-        let note = AppModel.isDemo && !LaunchArg.has("-keepqueue") ? (value: nil, came: NoteFile.Came.none) : Library.open([Job].self, jobsFile, "the queue")
+        let note = AppModel.fresh ? (value: nil, came: NoteFile.Came.none) : Library.open([Job].self, jobsFile, "the queue")
         if let j = note.value {
             // Finished and asked: no need to keep it.
             jobs = Queue.afterRestart(j.map { x in
@@ -211,6 +215,21 @@ final class AppModel {
             jobs = Queue.groups(jobs).flatMap { $0 }   // a queue of 0.1 may have its sizes apart
             // The copy is from the last start: what was made since may wait in it once more. Nothing runs until the user has looked.
             if note.came == .spare, Queue.next(jobs) != nil { paused = true; queueFromSpare = true }
+            // 0.9 (pull-the-plug test): a new video got its new name in the moment the app was ended. The file has the name,
+            // the queue did not know yet. The queue takes the name and the place the file really has (the app's own mark
+            // on the file follows it), so the card, the History and the file say the same again.
+            for i in jobs.indices where jobs[i].state == .done {
+                guard case .file(let b, let path)? = jobs[i].made, !b.isEmpty, !FileManager.default.fileExists(atPath: path) else { continue }
+                let door = try? Library.newFolder(); let held = door?.startAccessingSecurityScopedResource() ?? false; defer { if held { door?.stopAccessingSecurityScopedResource() } }
+                let u = Library.url(b, path: path)
+                guard u.path != path, FileManager.default.fileExists(atPath: u.path), !Library.inTrash(u) else { continue }
+                let stem = u.deletingPathExtension().lastPathComponent
+                renamed.append((jobs[i].id, .file(bookmark: b, path: path)))
+                jobs[i].made = .file(bookmark: b, path: u.path)
+                if stem.hasSuffix(" " + jobs[i].choice.word) { jobs[i].name = stem }
+            }
+            // 0.9: what the restart changed is written down at once, not only with the next change of the queue.
+            if jobs != j { saveJobs() }
         }
         // (The system tells of a change only after the heat was asked once.)
         _ = ProcessInfo.processInfo.thermalState
@@ -220,25 +239,35 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.readCloud() }
         }
-        if !AppModel.isDemo { Library.sweep() }
+        if !AppModel.fresh { Library.sweep() }
         if AppModel.keepsFinding, let d = UserDefaults.standard.data(forKey: "finding"), let f = try? JSONDecoder().decode(Finding.self, from: d) { finding = f }
         #if os(macOS)
-        let was = AppModel.isDemo && !LaunchArg.has("-keepold") ? [] : Library.keptList()
+        let was = AppModel.fresh && !LaunchArg.has("-keepold") ? [] : Library.keptList()
         keptOld = Library.sweepKept(); noteKeptGone(was)
         #endif
-        if !AppModel.isDemo { readTicks() }
+        if !AppModel.fresh { readTicks() }
         settleLater()
         // 0.7: a video saved in the moment the app was closed still gets its line in the history and its second copy;
         // and second copies that waited are made now, not only when the app comes to the front.
-        for j in jobs where found.contains(j.id) { notePast(j); if let m = j.made { owe(j, m) } }
+        // 0.9 (pull-the-plug test): the same for a video the queue knows as made while its mark "being saved" is still there:
+        // the app was ended after the queue was written and before the other notes were. And each of them is also written
+        // into the note of new videos, which was forgotten here: its old video says "Smaller copy made" again.
+        // (Not the mark of a video that waits to be made again: its own saving sets and clears that mark anew.)
+        staleMarks = Library.savingMarks().filter { id in !jobs.contains { $0.id == id && $0.state == .waiting } }
+        for j in jobs where j.state == .done && staleMarks.contains(j.id) && !found.contains(j.id) { found.append(j.id) }
+        for j in jobs where found.contains(j.id) { if let m = j.made { noteMade(j, m); notePast(j); if j.second == nil { owe(j, m) } } }
+        for r in renamed { if let j = jobs.first(where: { $0.id == r.id }), let m = j.made { noteMoved(r.was, to: m); notePast(j) } }
         settleSecond()
         cloud?.synchronize(); readCloud()
         readPhotoFacts(); checkMade(now: true)
         loadHistory(); AppModel.current = self
         tellUnread()
+        Plug.tap(self)   // (the pull-the-plug test only; nothing without `-die`)
     }
     /// The queue of this start is the copy from the last start (its note could not be read).
     private var queueFromSpare = false
+    /// 0.9: the marks "being saved" an earlier run left. They go when the notes they stand for are written (`loadHistory`).
+    @ObservationIgnored var staleMarks: [UUID] = []
     /// 0.9 (his pick 3): notes of the app could not be read. Said once, in plain words; the diary has a line for each.
     func tellUnread() {
         let l = Library.takeUnread()
@@ -288,7 +317,7 @@ final class AppModel {
     private var gains: [String: (bytes: Int64, fps: Double, gain: Int64)] = [:]
     /// What this app made on this device, and which of it is still where it was saved.
     // Pictures and tests start without the note of an earlier run.
-    private var made = AppModel.isDemo ? [] : Library.madeList()
+    private var made = AppModel.fresh ? [] : Library.madeList()
     private var madeThere = Set<String>()
     private var madeChecked = Date.distantPast
 
@@ -1521,6 +1550,9 @@ final class AppModel {
         let now = Date()
         if let w = worked[id], let last = w.last { worked[id] = (w.time + min(now.timeIntervalSince(last), 30), now) } else { worked[id] = (worked[id]?.time ?? 0, now) }
         parts[id] = p; told()
+        // (Pull-the-plug test: the app is ended here with a new video half written, or with a second size of a video just begun.)
+        if p >= 0.5 { Plug.at("half") }
+        if Plug.waits(for: "size2"), let j = jobs.first(where: { $0.id == id }), jobs.contains(where: { $0.id != id && $0.run == j.run && $0.clips == j.clips && $0.state == .done }) { Plug.at("size2") }
     }
 
     private var savingNow = false
@@ -1531,7 +1563,7 @@ final class AppModel {
         if paused { h.pause() }
         set(j.id) { $0.state = .running }
         defer { handles[j.id] = nil; parts[j.id] = nil; fetchings[j.id] = nil; worked[j.id] = nil; openers[j.id] = nil }
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(j.id.uuidString + ".mov")
+        let tmp = Library.temp.appendingPathComponent(j.id.uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: tmp) }
         do {
             var held: [OpenVideo] = [], pieces: [Piece] = []
@@ -1595,16 +1627,22 @@ final class AppModel {
             guard jobs.first(where: { $0.id == j.id })?.state == .running else { throw EngineError.stopped }
             // The name may have been changed since it was started.
             saving.insert(j.id); defer { saving.remove(j.id) }
+            Plug.at("made")   // (pull-the-plug test: finished in its temporary place, not yet moved to its folder)
             let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j, way: Library.SaveWay(beside: besideOld, tag: tagNew))
             if commentNew { Library.comment(made, Words.comment(j.choice.word, old: j.oldBytes, new: bytes, day: Date())) }
             // Date and place count as Photos or the Finder shows them for the saved video.
             let seen = Library.keptWhereSaved(made, old: j.clips[0].place)
             if seen.photos { kept.date = seen.date; kept.place = seen.place } else if let d = seen.date { kept.date = d && kept.date != false }
             set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note; $0.kept = kept }
-            Library.saving(j.id, nil); breaks = 0
+            Plug.at("queued")   // (pull-the-plug test: the queue knows the new video; no other note does yet)
+            breaks = 0
             noteMade(jobs.first { $0.id == j.id } ?? j, made)
             // 0.7: written into the history, and its second copy is made when a folder or disk for it is chosen.
             if let now = jobs.first(where: { $0.id == j.id }) { notePast(now); owe(now, made) }
+            // 0.9 (pull-the-plug test): the mark "being saved" went as soon as the queue knew the new video. Ended right
+            // then, the app never wrote the note of new videos, the History line and the owed second copy. Now the mark
+            // stays until those notes are written; a start that still finds it writes them again.
+            Library.settled([j.id])
             #if os(macOS)
             keyword(j.id, made)
             #endif
@@ -1682,11 +1720,16 @@ final class AppModel {
         let who = teller(places)
         let took = await Library.removeTelling(places, keep: keepOld), gone = took.map(\.place)
         if gone.isEmpty { message = "Nothing was removed."; return }
-        noteGone(took, who)
+        Plug.at("removed")   // (pull-the-plug test: the old videos are gone; the History and the list of removed ones do not know yet)
+        // 0.9: an old video that had gone before this was asked (the app was ended right after removing it) is written
+        // down and counted now, unless the History says it was already: never a second line, never counted twice.
+        let said = Set(history.flatMap(\.videos).filter { $0.oldRemoved != nil }.flatMap { $0.olds.map(\.key) })
+        let unsaid = took.filter { !($0.before && said.contains($0.place.key)) }, counted = unsaid.map(\.place)
+        noteGone(unsaid, who)
         changeHistory { History.removed($0, gone, day: Date()) }
-        let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
-        let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes + ($1.siblings ?? 0) }
-        count(Totals(bytes: max(0, old - new), videos: gone.count))
+        let old = counted.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
+        let new = run.filter { j in j.clips.contains { counted.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes + ($1.siblings ?? 0) }
+        if !counted.isEmpty { count(Totals(bytes: max(0, old - new), videos: counted.count)) }
         forget(gone); refreshKept()
         if gone.count < places.count { message = "\(places.count - gone.count) could not be removed." }
         madeChecked = .distantPast; checkMade()
