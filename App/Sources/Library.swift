@@ -120,6 +120,14 @@ enum Library {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         var v = URLResourceValues(); v.isExcludedFromBackup = true; try? d.setResourceValues(v); return d
     }()
+    /// Where a new video lies from the moment it is finished until it is saved. Tests and pictures get a folder of their own
+    /// beside their invented videos (0.9): test copies share the Mac's temporary folder, and one copy that clears half-made
+    /// videos away at its start must never take the video another copy has just finished.
+    static let temp: URL = {
+        guard let d = LaunchArg.value("-demo") else { return FileManager.default.temporaryDirectory }
+        let u = URL(fileURLWithPath: d + "-tmp", isDirectory: true)
+        return (try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)) != nil ? u : FileManager.default.temporaryDirectory
+    }()
     static var inbox: URL? { if let d = LaunchArg.value("-inbox") { return URL(fileURLWithPath: d, isDirectory: true) }; return AppModel.isDemo ? nil : Inbox.box() }
     static func isCloudOnly(_ p: Place) -> Bool { if case .file(_, let path) = p { Walk.isCloudOnly(path) } else { false } }
 
@@ -416,6 +424,8 @@ enum Library {
         all[job.uuidString] = p.flatMap { try? JSONEncoder().encode($0) }
         UserDefaults.standard.set(all, forKey: "saving")
     }
+    /// 0.9: the videos that have a mark "being saved".
+    static func savingMarks() -> [UUID] { ((UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data]) ?? [:]).keys.compactMap { UUID(uuidString: $0) } }
     /// The new video, if it had been saved before the app was closed.
     static func saved(_ job: UUID) -> Place? {
         guard let d = (UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data])?[job.uuidString], let p = try? JSONDecoder().decode(Place.self, from: d) else { return nil }
@@ -439,11 +449,17 @@ enum Library {
             return FileManager.default.fileExists(atPath: p) || !FileManager.default.fileExists(atPath: (p as NSString).deletingLastPathComponent)
         }
         if left.isEmpty { UserDefaults.standard.removeObject(forKey: "halves") } else { UserDefaults.standard.set(Array(left.suffix(50)), forKey: "halves") }
-        let t = FileManager.default.temporaryDirectory
-        for d in [t, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
+        // 0.9 (pull-the-plug test): the engine writes a new video in a folder the system names after the app as its name is
+        // written ("NSIRD_AMS Video Compress_…"). The app looked for "NSIRD_AMSVideoCompress", a name those folders never
+        // had on the Mac, so a video that was half written when the app ended stayed in the temporary folder. Now every
+        // name the app goes by is looked for, and only those: they are the app's own.
+        // (A test copy has its own folder for finished videos; in the Mac's temporary folder, which it shares, it clears only its own engine's folders.)
+        let t = FileManager.default.temporaryDirectory, own = temp != t, info = Bundle.main.infoDictionary
+        let rooms = Set([ProcessInfo.processInfo.processName, info?["CFBundleName"] as? String, info?["CFBundleDisplayName"] as? String, info?["CFBundleExecutable"] as? String].compactMap { $0 }).map { "NSIRD_" + $0 + "_" }
+        for d in [temp, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
             for n in (try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? [] {
                 let stem = (n as NSString).deletingPathExtension
-                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("still-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
+                if rooms.contains(where: n.hasPrefix) || ((!own || d == temp) && (n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("still-") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil))) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
             }
         }
     }
@@ -562,6 +578,7 @@ enum Library {
                 out = folder.appendingPathComponent(Words.fileName("\(free) \(word)") + "." + ext)
                 do { if out.path != u.path { try FileManager.default.moveItem(at: u, to: out) } }
                 catch let e as CocoaError where e.code == .fileWriteNoPermission || e.code == .fileReadNoPermission { throw LibraryError.locked(folder.lastPathComponent) }
+                Plug.at("renamed")   // (pull-the-plug test: the file has its new name; the queue does not know yet)
             }
             #if os(macOS)
             // (0.8: the app's own tag "Compressed" stays on the file when his tags change.)
@@ -648,19 +665,23 @@ enum Library {
         let half = folder.appendingPathComponent(".AMS-" + job.id.uuidString + ".mov")
         try? FileManager.default.removeItem(at: half)
         do { try FileManager.default.moveItem(at: made, to: half) } catch { try? FileManager.default.removeItem(at: half); throw error }
-        saving(job.id, .file(bookmark: Data(), path: out.path))
-        do { try FileManager.default.moveItem(at: half, to: out) } catch { try? FileManager.default.removeItem(at: half); throw error }
+        Plug.at("hidden")   // (pull-the-plug test: in its folder under its hidden name)
+        // 0.9 (pull-the-plug test): the day of the old video and the Finder tags are given while the file still has its
+        // hidden name. Before, they came after the real name: ended in between, the app left a new video dated today.
         if case .file(let b, let path)? = job.clips.first?.place {
             let u = url(b, path: path); let h = u.startAccessingSecurityScopedResource(); defer { if h { u.stopAccessingSecurityScopedResource() } }
             if let a = try? FileManager.default.attributesOfItem(atPath: u.path) {
-                do { try FileManager.default.setAttributes([.creationDate: a[.creationDate] as Any, .modificationDate: a[.modificationDate] as Any].compactMapValues { $0 as? Date }, ofItemAtPath: out.path) }
+                do { try FileManager.default.setAttributes([.creationDate: a[.creationDate] as Any, .modificationDate: a[.modificationDate] as Any].compactMapValues { $0 as? Date }, ofItemAtPath: half.path) }
                 catch { say("A new file could not get the day of its old video as its own day in the Finder (the day inside the video is kept)") }
             }
         }
         #if os(macOS)
         let tags = job.tags + (way.tag && !job.tags.contains(compressedTag) ? [compressedTag] : [])
-        if !tags.isEmpty { do { try (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) } catch { say("A new file could not get its Finder tags: \(error.localizedDescription)") } }
+        if !tags.isEmpty { do { try (half as NSURL).setResourceValue(tags, forKey: .tagNamesKey) } catch { say("A new file could not get its Finder tags: \(error.localizedDescription)") } }
         #endif
+        saving(job.id, .file(bookmark: Data(), path: out.path))
+        do { try FileManager.default.moveItem(at: half, to: out) } catch { try? FileManager.default.removeItem(at: half); throw error }
+        Plug.at("moved")   // (pull-the-plug test: under its real name; the queue does not know yet)
         return .file(bookmark: bookmark(out), path: out.path)
     }
 
@@ -749,7 +770,8 @@ enum Library {
     /// `keep` (Mac): a file is kept 30 days in the app instead, where that is a move on the same disk; else the Trash, as before.
     static func remove(_ places: [Place], keep: Bool = false) async -> [Place] { await removeTelling(places, keep: keep).map(\.place) }
     /// 0.7: also says where each one went, for the list of removed old videos.
-    struct Removal { let place: Place; let how: Gone.How; var kept = false }
+    /// `before` (0.9): it had gone before this was asked. The app was ended right after removing it, or it was put into the Trash by hand.
+    struct Removal { let place: Place; let how: Gone.How; var kept = false; var before = false }
     static func removeTelling(_ places: [Place], keep: Bool = false) async -> [Removal] {
         let ids = places.compactMap { if case .photos(let id) = $0 { id } else { nil } }
         if !ids.isEmpty {
@@ -760,12 +782,23 @@ enum Library {
         for case .file(let b, let path) in places {
             let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
             // Already removed before (a bookmark follows its file into the Trash and into the 30-day folder): not once more.
-            if inTrash(u) { continue }
+            // 0.9 (pull-the-plug test): but it counts as gone. Before, it was passed over: when the app had been ended right
+            // after removing, the card never closed ("Nothing was removed") and the History never said the old video went.
+            if inTrash(u) {
+                let p = Place.file(bookmark: b, path: path)
+                var kept = false
+                #if os(macOS)
+                kept = isKept(.file(bookmark: b, path: u.resolvingSymlinksInPath().path))
+                #endif
+                if !gone.contains(where: { $0.place == p }) { gone.append(Removal(place: p, how: .trash, kept: kept, before: true)) }
+                continue
+            }
             #if os(macOS)
-            if keep, hold(u) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash, kept: true)); continue }
+            if keep, hold(u) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash, kept: true)); Plug.at("one"); continue }
             #endif
             do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash)) }
             catch { say("An old file could not be moved to the Trash, so it stays where it is: \(error.localizedDescription)") }
+            Plug.at("one")   // (pull-the-plug test: one old video is removed, the others not yet)
         }
         return gone
     }
@@ -828,7 +861,7 @@ enum Library {
         return withExtendedLifetime((fa.keep, fb.keep)) { sameBytes(ua, ub) }
     }
     /// The same content, byte for byte, from the first to the last: a copy that is damaged somewhere in between is not the same.
-    private static func sameBytes(_ ua: URL, _ ub: URL) -> Bool {
+    static func sameBytes(_ ua: URL, _ ub: URL) -> Bool {
         if ua.resolvingSymlinksInPath().path == ub.resolvingSymlinksInPath().path { return false }
         if let ia = try? ua.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier, let ib = try? ub.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier, ia.isEqual(ib) { return false }
         guard let fa = try? FileHandle(forReadingFrom: ua), let fb = try? FileHandle(forReadingFrom: ub) else { return false }
@@ -874,8 +907,11 @@ enum Library {
         let bytes = ((try? fm.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? 0
         let k = KeptOld(id: UUID(), name: u.lastPathComponent, from: u.path, bytes: bytes, day: Date())
         let room = keptFolder.appendingPathComponent(k.id.uuidString, isDirectory: true)
-        do { try fm.createDirectory(at: room, withIntermediateDirectories: true); try fm.moveItem(at: u, to: room.appendingPathComponent(k.name)) }
+        // 0.9 (pull-the-plug test): where it came from is written beside it first. Ended between the move and the list,
+        // the app found the file again but no longer knew its folder, and Put back could only use the folder for new files.
+        do { try fm.createDirectory(at: room, withIntermediateDirectories: true); try? Data(u.path.utf8).write(to: room.appendingPathComponent(".from")); try fm.moveItem(at: u, to: room.appendingPathComponent(k.name)) }
         catch { try? fm.removeItem(at: room); return nil }
+        Plug.at("kept")   // (pull-the-plug test: the old file is in the app's keeping; its list does not know yet)
         keep(kept: keptList() + [k]); return k
     }
     /// At the start: what was kept longer than 30 days goes to the Trash. A file in the folder that the list does not know
@@ -897,9 +933,12 @@ enum Library {
         for d in (try? fm.contentsOfDirectory(atPath: keptFolder.path)) ?? [] {
             guard let id = UUID(uuidString: d), !known.contains(id) else { continue }
             let room = keptFolder.appendingPathComponent(d, isDirectory: true)
-            guard let n = (try? fm.contentsOfDirectory(atPath: room.path))?.first(where: { !$0.hasPrefix(".") }) else { continue }
+            // (0.9: a folder without a file was made in the moment the app ended, before the file was moved in: it goes.)
+            // (Only when it could be read and holds nothing but the note of where a file came from.)
+            guard let inside = try? fm.contentsOfDirectory(atPath: room.path) else { continue }
+            guard let n = inside.first(where: { !$0.hasPrefix(".") }) else { if inside.allSatisfy({ $0 == ".from" }) { try? fm.removeItem(at: room) }; continue }
             let bytes = ((try? fm.attributesOfItem(atPath: room.appendingPathComponent(n).path)[.size]) as? NSNumber)?.int64Value ?? 0
-            out.append(KeptOld(id: id, name: n, from: "", bytes: bytes, day: now))
+            out.append(KeptOld(id: id, name: n, from: (try? String(contentsOf: room.appendingPathComponent(".from"), encoding: .utf8)) ?? "", bytes: bytes, day: now))
         }
         if out != was { keep(kept: out) }
         return out.sorted { $0.day > $1.day }
