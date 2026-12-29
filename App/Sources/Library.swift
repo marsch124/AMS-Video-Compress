@@ -29,7 +29,11 @@ struct VideoItem: Identifiable, Equatable {
 }
 
 /// An album in Photos that holds videos.
-struct Album: Identifiable, Equatable { let id: String, title: String, videos: Int }
+struct Album: Identifiable, Equatable, Codable { let id: String, title: String, videos: Int }
+
+/// 0.6, Mac: an old file the app keeps for 30 days instead of sending it to the Trash at once.
+/// `from`: the path it had ("" when that is not known). `day`: when it was removed.
+struct KeptOld: Codable, Identifiable, Equatable { var id: UUID; var name: String; var from: String; var bytes: Int64; var day: Date }
 
 /// One new video this app made on this device, and the old ones it came from (0.5).
 /// `oldBytes`: the weight of each old one then, so another video that later lies at the same path is not taken for it.
@@ -391,9 +395,13 @@ enum Library {
         }
     }
     /// A bookmark follows its file into the Trash; there it does not count as kept.
+    /// The same holds for the folder where the Mac app keeps old files for 30 days (0.6).
     static func inTrash(_ u: URL) -> Bool {
         let p = u.resolvingSymlinksInPath().path
         if p.contains("/.Trash/") || p.contains("/.Trashes/") || p.hasSuffix("/.Trash") { return true }
+        #if os(macOS)
+        if p.hasPrefix(keptFolder.resolvingSymlinksInPath().path + "/") { return true }
+        #endif
         var r = FileManager.URLRelationship.other
         try? FileManager.default.getRelationship(&r, of: .trashDirectory, in: [], toItemAt: u)
         return r == .contains
@@ -401,7 +409,10 @@ enum Library {
 
     // MARK: What was being saved when the app was closed
 
+    private static let savingLock = NSLock()
+    /// From several threads at once since two videos can be made together (0.6).
     static func saving(_ job: UUID, _ p: Place?) {
+        savingLock.lock(); defer { savingLock.unlock() }
         var all = UserDefaults.standard.dictionary(forKey: "saving") as? [String: Data] ?? [:]
         all[job.uuidString] = p.flatMap { try? JSONEncoder().encode($0) }
         UserDefaults.standard.set(all, forKey: "saving")
@@ -584,7 +595,8 @@ enum Library {
     // MARK: Removing
 
     /// Photos asks once for all of them; files go to the Trash. Says which are really gone.
-    static func remove(_ places: [Place]) async -> [Place] {
+    /// `keep` (Mac): a file is kept 30 days in the app instead, where that is a move on the same disk; else the Trash, as before.
+    static func remove(_ places: [Place], keep: Bool = false) async -> [Place] {
         let ids = places.compactMap { if case .photos(let id) = $0 { id } else { nil } }
         if !ids.isEmpty {
             try? await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.deleteAssets(PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)) }
@@ -593,10 +605,184 @@ enum Library {
         var gone = places.filter { if case .photos = $0 { !exists($0) } else { false } }
         for case .file(let b, let path) in places {
             let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+            // Already removed before (a bookmark follows its file into the Trash and into the 30-day folder): not once more.
+            if inTrash(u) { continue }
+            #if os(macOS)
+            if keep, hold(u) != nil { gone.append(.file(bookmark: b, path: path)); continue }
+            #endif
             if (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil { gone.append(.file(bookmark: b, path: path)) }
         }
         return gone
     }
+
+    // MARK: Trust (0.6)
+
+    /// Date and place of the saved new video against its old one, where the user sees them: in Photos, or the file's own date.
+    /// nil = cannot be said from here (the old one has none; a file's place lives in the video itself).
+    static func keptWhereSaved(_ made: Place, old: Place) -> (date: Bool?, place: Bool?, photos: Bool) {
+        switch (made, old) {
+        case (.photos(let n), .photos(let o)):
+            guard let new = photo(n), let was = photo(o) else { return (nil, nil, false) }
+            let date = was.creationDate.map { d in new.creationDate.map { abs($0.timeIntervalSince(d)) < 1.5 } ?? false }
+            let place = was.location.map { l in new.location.map { $0.distance(from: l) < 100 } ?? false }
+            return (date, place, true)
+        case (.file, .file):
+            func day(_ p: Place) -> Date? {
+                guard case .file(let b, let path) = p else { return nil }
+                let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+                return (try? FileManager.default.attributesOfItem(atPath: u.path))?[.creationDate] as? Date
+            }
+            guard let was = day(old), let now = day(made) else { return (nil, nil, false) }
+            return (abs(now.timeIntervalSince(was)) < 2, nil, false)
+        default: return (nil, nil, false)
+        }
+    }
+
+    /// The video's own file on this device, to read from. For a Photos video its original; nil when that is only in iCloud,
+    /// or is not one plain file. `keep` must live as long as the file is read; `done` gives the access back.
+    private static func localFile(_ p: Place) async -> (url: URL, keep: AnyObject?, done: () -> Void)? {
+        switch p {
+        case .file(let b, let path):
+            // Reading a file that is only in the cloud would fetch it.
+            if Walk.isCloudOnly(path) { return nil }
+            let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource()
+            return (u, nil, { if held { u.stopAccessingSecurityScopedResource() } })
+        case .photos(let id):
+            guard let a = photo(id) else { return nil }
+            let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .original; o.deliveryMode = .highQualityFormat
+            let fetch = Fetch()
+            let open = try? await withCheckedThrowingContinuation { (c: CheckedContinuation<OpenVideo, Error>) in
+                fetch.begin(c)
+                fetch.running(PHImageManager.default().requestAVAsset(forVideo: a, options: o) { asset, _, _ in
+                    if let asset { fetch.end(.success(OpenVideo(asset: asset, url: nil))) } else { fetch.end(.failure(LibraryError.gone)) }
+                })
+            }
+            guard let asset = open?.asset as? AVURLAsset else { return nil }
+            return (asset.url, asset, {})
+        }
+    }
+    /// Is `b` really a second copy of the video at `a`? Both are read as files (a Photos video: its original, when it is on this
+    /// device): not one and the same file reached by two ways (a Photos library that points at files in a folder), and the same
+    /// bytes from the first to the last. When one of them cannot be read here, the answer is no.
+    static func isOtherCopy(_ a: Place, _ b: Place) async -> Bool {
+        guard let fa = await localFile(a) else { return false }
+        defer { fa.done() }
+        guard let fb = await localFile(b) else { return false }
+        defer { fb.done() }
+        let ua = fa.url, ub = fb.url
+        return withExtendedLifetime((fa.keep, fb.keep)) { sameBytes(ua, ub) }
+    }
+    /// The same content, byte for byte, from the first to the last: a copy that is damaged somewhere in between is not the same.
+    private static func sameBytes(_ ua: URL, _ ub: URL) -> Bool {
+        if ua.resolvingSymlinksInPath().path == ub.resolvingSymlinksInPath().path { return false }
+        if let ia = try? ua.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier, let ib = try? ub.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier, ia.isEqual(ib) { return false }
+        guard let fa = try? FileHandle(forReadingFrom: ua), let fb = try? FileHandle(forReadingFrom: ub) else { return false }
+        defer { try? fa.close(); try? fb.close() }
+        guard let size = try? fa.seekToEnd(), let other = try? fb.seekToEnd(), size == other, size > 0 else { return false }
+        guard (try? fa.seek(toOffset: 0)) != nil, (try? fb.seek(toOffset: 0)) != nil else { return false }
+        var read: UInt64 = 0
+        while read < size {
+            let same: Bool = autoreleasepool {
+                guard let x = try? fa.read(upToCount: 4_194_304), let y = try? fb.read(upToCount: 4_194_304), !x.isEmpty, x == y else { return false }
+                read += UInt64(x.count); return true
+            }
+            if !same { return false }
+        }
+        return read == size
+    }
+
+    #if os(macOS)
+    // MARK: Old files kept 30 days (0.6, Mac)
+
+    static let keptFolder = support.appendingPathComponent(LaunchArg.has("-demo") ? "Kept-demo" : "Kept", isDirectory: true)
+    static let keptFile = support.appendingPathComponent(LaunchArg.has("-demo") ? "kept-demo.json" : "kept.json")
+    private static let keptPrefixes = [keptFolder.path + "/", keptFolder.resolvingSymlinksInPath().path + "/"]
+    /// A file the app keeps for 30 days is never listed as a video (a look through the whole disk would find it).
+    static func isKept(_ p: Place) -> Bool { if case .file(_, let path) = p { keptPrefixes.contains { path.hasPrefix($0) } } else { false } }
+    /// Newest first.
+    static func keptList() -> [KeptOld] { ((try? JSONDecoder().decode([KeptOld].self, from: Data(contentsOf: keptFile))) ?? []).sorted { $0.day > $1.day } }
+    private static func keep(kept l: [KeptOld]) { try? JSONEncoder().encode(l).write(to: keptFile, options: .atomic) }
+    /// Each kept file lies in a folder of its own, so two with the same name never meet.
+    static func keptPlace(_ k: KeptOld) -> URL { keptFolder.appendingPathComponent(k.id.uuidString, isDirectory: true).appendingPathComponent(k.name) }
+
+    /// Moves an old file into the app's own folder instead of the Trash. Only on the same disk, where that is a move and not
+    /// a copy of gigabytes. nil = not kept here, and nothing was changed: the caller sends it to the Trash.
+    /// The list is read, changed and written from the main thread (the page, the sweep) and from the removing thread.
+    private static let keptLock = NSRecursiveLock()
+    static func hold(_ u: URL) -> KeptOld? {
+        keptLock.lock(); defer { keptLock.unlock() }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: keptFolder, withIntermediateDirectories: true)
+        // Never a file that is in the folder already, or in the Trash.
+        guard !inTrash(u) else { return nil }
+        guard let a = try? u.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier, let b = try? keptFolder.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier, a.isEqual(b) else { return nil }
+        let bytes = ((try? fm.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        let k = KeptOld(id: UUID(), name: u.lastPathComponent, from: u.path, bytes: bytes, day: Date())
+        let room = keptFolder.appendingPathComponent(k.id.uuidString, isDirectory: true)
+        do { try fm.createDirectory(at: room, withIntermediateDirectories: true); try fm.moveItem(at: u, to: room.appendingPathComponent(k.name)) }
+        catch { try? fm.removeItem(at: room); return nil }
+        keep(kept: keptList() + [k]); return k
+    }
+    /// At the start: what was kept longer than 30 days goes to the Trash. A file in the folder that the list does not know
+    /// (the app was closed in that very moment) is listed from today. A listed file that is gone leaves the list.
+    static func sweepKept(now: Date = Date()) -> [KeptOld] {
+        keptLock.lock(); defer { keptLock.unlock() }
+        let fm = FileManager.default, was = keptList()
+        var out: [KeptOld] = []
+        for k in was {
+            let f = keptPlace(k)
+            guard fm.fileExists(atPath: f.path) else { continue }
+            if now.timeIntervalSince(k.day) > Double(Trust.keepDays) * 86_400, (try? fm.trashItem(at: f, resultingItemURL: nil)) != nil { try? fm.removeItem(at: f.deletingLastPathComponent()); continue }
+            out.append(k)
+        }
+        let known = Set(was.map(\.id))
+        for d in (try? fm.contentsOfDirectory(atPath: keptFolder.path)) ?? [] {
+            guard let id = UUID(uuidString: d), !known.contains(id) else { continue }
+            let room = keptFolder.appendingPathComponent(d, isDirectory: true)
+            guard let n = (try? fm.contentsOfDirectory(atPath: room.path))?.first(where: { !$0.hasPrefix(".") }) else { continue }
+            let bytes = ((try? fm.attributesOfItem(atPath: room.appendingPathComponent(n).path)[.size]) as? NSNumber)?.int64Value ?? 0
+            out.append(KeptOld(id: id, name: n, from: "", bytes: bytes, day: now))
+        }
+        if out != was { keep(kept: out) }
+        return out.sorted { $0.day > $1.day }
+    }
+    /// Back to where it was. If that folder is gone or may not be written to: into the folder for new files. A taken name gets a number.
+    static func putBack(_ k: KeptOld) throws -> URL {
+        keptLock.lock(); defer { keptLock.unlock() }
+        let fm = FileManager.default, f = keptPlace(k)
+        guard fm.fileExists(atPath: f.path) else { keep(kept: keptList().filter { $0.id != k.id }); throw LibraryError.gone }
+        func free(_ folder: URL) -> URL {
+            let stem = (k.name as NSString).deletingPathExtension, ext = (k.name as NSString).pathExtension
+            let n = Words.freeName(stem) { fm.fileExists(atPath: folder.appendingPathComponent(ext.isEmpty ? $0 : $0 + "." + ext).path) }
+            return folder.appendingPathComponent(ext.isEmpty ? n : n + "." + ext)
+        }
+        var out: URL?
+        if !k.from.isEmpty {
+            let home = URL(fileURLWithPath: k.from).deletingLastPathComponent()
+            if fm.fileExists(atPath: home.path) { let to = free(home); if (try? fm.moveItem(at: f, to: to)) != nil { out = to } }
+        }
+        if out == nil {
+            let folder = try newFolder(); let held = folder.startAccessingSecurityScopedResource(); defer { if held { folder.stopAccessingSecurityScopedResource() } }
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let to = free(folder); try fm.moveItem(at: f, to: to); out = to
+        }
+        try? fm.removeItem(at: f.deletingLastPathComponent())
+        keep(kept: keptList().filter { $0.id != k.id })
+        return out ?? f
+    }
+    /// "Remove now": to the Trash. Gives those that could not go; they stay kept.
+    static func dropKept(_ l: [KeptOld]) -> [KeptOld] {
+        keptLock.lock(); defer { keptLock.unlock() }
+        let fm = FileManager.default
+        var stuck: [KeptOld] = [], gone = Set<UUID>()
+        for k in l {
+            let f = keptPlace(k)
+            if !fm.fileExists(atPath: f.path) || (try? fm.trashItem(at: f, resultingItemURL: nil)) != nil { try? fm.removeItem(at: f.deletingLastPathComponent()); gone.insert(k.id) } else { stuck.append(k) }
+        }
+        keep(kept: keptList().filter { !gone.contains($0.id) })
+        return stuck
+    }
+    #endif
 }
 
 /// Small pictures of videos, kept in memory.

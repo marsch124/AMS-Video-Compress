@@ -4,7 +4,7 @@ Makes videos smaller on Mac, iPad and iPhone: a few clear sizes, a real comparis
 
 - `Core/` — `VideoCore` (sizes, queue, totals, guide texts) and `VideoEngine` (making, cutting and joining with AVFoundation). Tested with `swift test --package-path Core`.
 - `App/` — the screens, Photos, files and the background run.
-- `UITests/` — two screen tests on invented videos.
+- `UITests/` — screen tests on invented videos.
 - `Docs/SPEC.md` — the written specification.
 - `Tools/` — icon, pictures, release and TestFlight-notes scripts.
 

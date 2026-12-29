@@ -30,10 +30,11 @@ final class BackgroundRun {
         r.strategy = .queue
         try? BGTaskScheduler.shared.submit(r)
     }
-    func tell(name: String, waiting: Int, done: Int, all: Int, part: Double) {
+    /// `part`: how far the running ones are, added up (two half-made videos = 1). `left`: "about 4 min left" (0.6).
+    func tell(name: String, running: Int, waiting: Int, done: Int, all: Int, part: Double, left: String?) {
         guard let task else { return }
         task.progress.completedUnitCount = Int64((Double(done) + part) / Double(max(all, 1)) * 100_000)
-        task.updateTitle(name, subtitle: waiting == 0 ? "The last one" : "\(waiting) more waiting")
+        task.updateTitle(name, subtitle: [waiting == 0 ? (running > 1 ? "The last \(running)" : "The last one") : "\(waiting) more waiting", left].compactMap { $0 }.joined(separator: " · "))
     }
     func end(done: Bool) { task?.setTaskCompleted(success: done); task = nil }
 }

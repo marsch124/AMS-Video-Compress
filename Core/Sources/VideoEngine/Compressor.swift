@@ -112,6 +112,102 @@ public enum Compressor {
         for m in (try? await asset.load(.metadata)) ?? [] where m.identifier == .quickTimeMetadataDescription { if let s = try? await m.load(.stringValue), s.contains(Words.madeBy) { return true } }
         return false
     }
+    // MARK: What the new video kept (0.6)
+
+    /// Date, place and length of the new video against the old one, read from the two videos themselves.
+    /// Date and place: the lines a camera writes into the video; nil when the old one has none.
+    /// `seconds`: how long the new one should be (the kept part of a cut video, the sum of joined ones).
+    public static func kept(old: AVAsset, new: AVAsset, seconds: Double) async -> Kept {
+        let d0 = await text(old, .quickTimeMetadataCreationDate), d1 = await text(new, .quickTimeMetadataCreationDate)
+        let p0 = await place(old), p1 = await place(new)
+        // A video that says its day another way (MP4 from other cameras and phones): the two moments are compared.
+        var date = d0.map { $0 == d1 }
+        if date == nil, let was = await moment(old) { if let now = await moment(new) { date = abs(now.timeIntervalSince(was)) < 2 } else { date = false } }
+        let long = (try? await new.load(.duration).seconds) ?? 0
+        return Kept(date: date, place: p0.map { samePlace($0, p1) }, length: abs(long - seconds) < max(0.6, seconds * 0.01))
+    }
+    private static func text(_ a: AVAsset, _ id: AVMetadataIdentifier) async -> String? {
+        for m in (try? await a.load(.metadata)) ?? [] where m.identifier == id { if let s = try? await m.load(.stringValue), !s.isEmpty { return s } }
+        return nil
+    }
+    /// The place written into a video: the QuickTime line, or the one other cameras write ("+41.9028+012.4964/").
+    static func place(_ a: AVAsset) async -> String? {
+        if let s = await text(a, .quickTimeMetadataLocationISO6709) { return s }
+        let all = ((try? await a.load(.metadata)) ?? []) + ((try? await a.load(.commonMetadata)) ?? [])
+        for m in all where m.commonKey == .commonKeyLocation { if let s = try? await m.load(.stringValue), !s.isEmpty { return s } }
+        return nil
+    }
+    /// The moment a video says it was made, when it says one that can be believed (not the empty date of 1904).
+    static func moment(_ a: AVAsset) async -> Date? {
+        guard let m = try? await a.load(.creationDate), let d = try? await m.load(.dateValue), d.timeIntervalSince1970 > 315_532_800 else { return nil }
+        return d
+    }
+    /// The same place: the same words, or the same two numbers to a hundred metres.
+    static func samePlace(_ a: String, _ b: String?) -> Bool {
+        guard let b else { return false }
+        if a == b { return true }
+        func numbers(_ s: String) -> [Double] {
+            var out: [Double] = [], now = ""
+            for c in s { if c == "+" || c == "-" { if let d = Double(now) { out.append(d) }; now = String(c) } else if c.isNumber || c == "." { now.append(c) } else { if let d = Double(now) { out.append(d) }; now = "" } }
+            if let d = Double(now) { out.append(d) }
+            return out
+        }
+        let x = numbers(a), y = numbers(b)
+        return x.count >= 2 && y.count >= 2 && abs(x[0] - y[0]) < 0.001 && abs(x[1] - y[1]) < 0.001
+    }
+    /// 0.6: date and place of a video that does not write them the QuickTime way are written that way into the new one,
+    /// so Photos and the Finder find them there. Nothing is added to a video that has the lines already.
+    static func carried(_ a: AVAsset) async -> [AVMetadataItem] {
+        func item(_ id: AVMetadataIdentifier, _ v: String) -> AVMetadataItem {
+            let m = AVMutableMetadataItem(); m.identifier = id; m.value = v as NSString; m.dataType = kCMMetadataBaseDataType_UTF8 as String; m.extendedLanguageTag = "und"; return m
+        }
+        var out: [AVMetadataItem] = []
+        if await text(a, .quickTimeMetadataLocationISO6709) == nil, let p = await place(a) { out.append(item(.quickTimeMetadataLocationISO6709, p)) }
+        if await text(a, .quickTimeMetadataCreationDate) == nil, let d = await moment(a) {
+            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]
+            out.append(item(.quickTimeMetadataCreationDate, f.string(from: d)))
+        }
+        return out
+    }
+
+    /// How much of the old picture's fine detail the new one still shows: 1 = all of it, 0.3 = most of it smeared away.
+    /// Five pictures along the video; each pair is drawn in the same small size and in grey, so a smaller picture alone
+    /// does not count, only what the making smeared away. nil when it cannot be measured (no picture, a flat picture).
+    /// `from`: where the new video begins in the old one (a cut video).
+    public static func detailKept(old: AVAsset, new: AVAsset, from: Double = 0, seconds: Double) async -> Double? {
+        guard seconds > 0.5 else { return nil }
+        func maker(_ a: AVAsset) -> AVAssetImageGenerator {
+            let g = AVAssetImageGenerator(asset: a); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 960, height: 960)
+            g.requestedTimeToleranceBefore = CMTime(seconds: 0.1, preferredTimescale: 600); g.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600); return g
+        }
+        let a = maker(old), b = maker(new)
+        var was = 0.0, now = 0.0
+        for i in 0..<5 {
+            let t = seconds * (0.1 + 0.2 * Double(i))
+            guard let x = try? await a.image(at: CMTime(seconds: from + t, preferredTimescale: 600)).image,
+                  let y = try? await b.image(at: CMTime(seconds: t, preferredTimescale: 600)).image, x.width > 0 else { continue }
+            let w = detailWidth, h = max(2, Int((Double(w) * Double(x.height) / Double(x.width)).rounded()))
+            // A picture with nothing in it (black, fog) says nothing about what was kept.
+            guard let dx = detail(x, w, h), let dy = detail(y, w, h), dx > 0.4 else { continue }
+            was += dx; now += dy
+        }
+        return was > 0 ? now / was : nil
+    }
+    /// The width both pictures are drawn at for the comparison.
+    static let detailWidth = 480
+    /// The mean step from one point to its neighbours, in grey levels: the finer the picture, the bigger.
+    private static func detail(_ image: CGImage, _ w: Int, _ h: Int) -> Double? {
+        var px = [UInt8](repeating: 0, count: w * h)
+        let drawn = px.withUnsafeMutableBytes { raw -> Bool in
+            guard let c = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.interpolationQuality = .high; c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)); return true
+        }
+        guard drawn else { return nil }
+        var sum = 0
+        for y in 0..<(h - 1) { let r = y * w; for x in 0..<(w - 1) { let p = Int(px[r + x]); sum += abs(p - Int(px[r + x + 1])) + abs(p - Int(px[r + w + x])) } }
+        return Double(sum) / Double((w - 1) * (h - 1))
+    }
+
     /// What would be lost if this video were made smaller, or nil.
     public static func special(_ asset: AVAsset) async -> String? {
         let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
@@ -152,7 +248,7 @@ public enum Compressor {
         reader.add(pictureOut)
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        writer.metadata = await marked(try await metadataFrom.load(.metadata))
+        writer.metadata = await marked(try await metadataFrom.load(.metadata)) + carried(metadataFrom)
         writer.shouldOptimizeForNetworkUse = true
         var pressing: [String: Any] = [
             AVVideoAverageBitRateKey: plan.videoRate,

@@ -122,7 +122,7 @@ public enum Find {
         public let date: Date, lat: Double, lon: Double
         public init(date: Date, lat: Double, lon: Double) { self.date = date; self.lat = lat; self.lon = lon }
     }
-    public struct Trip: Sendable, Equatable, Hashable, Identifiable {
+    public struct Trip: Sendable, Equatable, Hashable, Identifiable, Codable {
         /// The first and the last video of it.
         public let from: Date, to: Date
         /// Where it began, for its name.

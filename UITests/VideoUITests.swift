@@ -59,6 +59,14 @@ final class VideoUITests: XCTestCase {
         if page { a.buttons["filters-done"].tap() }
         see(rows.firstMatch)
     }
+    /// 0.6: "Tick all" is there without a search or a filter; a test minute is made, says what it kept and that the old video stays.
+    func testTickAllAndTestMinute() {
+        var a = start(["-none"])
+        see(a.buttons["tick-all"], 30); a.buttons["tick-all"].tap(); see(a.buttons["untick-all"])
+        a.terminate()
+        a = start(["-open:test", "-sizes:memory"])
+        see(a.staticTexts["question-show"], 120); see(a.staticTexts["test-note"]); see(a.descendants(matching: .any)["kept"].firstMatch)
+    }
     func testCompareChangesTheSize() {
         let a = start(["-open:size", "-sizes:iphone"])
         see(a.buttons["tool-compare"]); a.buttons["tool-compare"].tap()

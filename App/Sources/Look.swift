@@ -72,7 +72,8 @@ struct Pill: ButtonStyle {
 struct SymbolLabel: View {
     var word: String; var symbol: String
     init(_ w: String, _ s: String) { word = w; symbol = s }
-    var body: some View { HStack(spacing: 5) { Image(systemName: symbol).imageScale(.large); Text(word) } }
+    // The symbol never makes its button taller than its word does (0.6: a tall trash or tag gave buttons of 35 points beside ones of 28).
+    var body: some View { HStack(spacing: 5) { Image(systemName: symbol).imageScale(.large).frame(height: 16); Text(word) } }
 }
 
 struct Badge: View {

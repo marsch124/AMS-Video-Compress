@@ -56,6 +56,23 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     public var onlyOld: String?
     /// The first question was answered, or the second one.
     public var asked: Int = 0
+    /// 0.6. The length of the new video in seconds, for "time left". A queue from before has none.
+    public var seconds: Double?
+    /// What the new video kept of the old one (date, place, length, detail), read after it was made.
+    public var kept: Kept?
+    /// A test minute: a piece of the video to look at first. Its old video is never offered for removal.
+    public var test: Bool?
+    /// The exact limit in MB for "Under" when it differs from `limitMB`: a test minute gets its share of the whole limit.
+    public var limit: Double?
+    /// 0.6: a size that was tried again went into a run of its own; this is the run it came from.
+    public var origin: UUID?
+    /// 0.6: old videos of this job that were removed (through a card, or as the second of the same video twice): never offered again.
+    public var oldGone: [Place]?
+    /// 0.6: the weight of other sizes made from the same old video whose card was closed before this one's:
+    /// counted when the old video is removed through this card, so "Saved so far" stays right.
+    public var siblings: Int64?
+    /// A size that was tried again and the run it came from belong together.
+    public var family: UUID { origin ?? run }
     /// The user wants this one made even when it does not get smaller.
     public var isCutOrJoined: Bool { clips.count > 1 || clips.contains { $0.from > 0 || $0.to != nil } }
     public init(id: UUID = UUID(), run: UUID, clips: [Clip], name: String, tags: [String], choice: SizeChoice, limitMB: Int, oldBytes: Int64, planBytes: Int64) {
@@ -123,19 +140,38 @@ public enum Queue {
     /// Old videos that may be removed: every copy made from them must be finished, in this run and in any other.
     public static func removable(_ run: [Job], all: [Job]) -> [Place] {
         var out: [Place] = []
-        for clip in run.flatMap(\.clips) where !out.contains(clip.place) && !clip.place.isCopy {
+        // A test minute is only a piece to look at: it never lets its old video go.
+        let whole = run.filter { $0.test != true }, runs = Set(whole.map(\.run)), ids = Set(whole.map(\.id))
+        for clip in whole.flatMap(\.clips) where !out.contains(clip.place) && !clip.place.isCopy {
             let uses = { (j: Job) in j.clips.contains { $0.place == clip.place } }
-            let users = all.filter(uses), mine = run.filter(uses)
+            let users = all.filter(uses)
+            // The old video was already removed through another card.
+            if users.contains(where: { $0.oldGone?.contains(clip.place) == true }) { continue }
+            // A size that was tried again still belongs to the run it came from: while it is not made, that run's old video stays.
+            let mine = whole.filter(uses) + users.filter { !ids.contains($0.id) && $0.test != true && $0.origin.map(runs.contains) == true }
             if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), users.allSatisfy({ [.done, .failed, .skipped].contains($0.state) }) { out.append(clip.place) }
         }
         return out
     }
+    /// "Try again": every failed size (of `only`, or of the whole queue) waits once more, at the end, as a run of its own,
+    /// so its two questions are asked when it is made. What it said about the failure is wiped.
+    public static func retry(_ jobs: [Job], only: Set<UUID>? = nil, run: UUID) -> [Job] {
+        let again = jobs.filter { $0.state == .failed && (only?.contains($0.id) ?? true) }
+        guard !again.isEmpty else { return jobs }
+        let ids = Set(again.map(\.id))
+        return jobs.filter { !ids.contains($0.id) } + again.map { j in
+            var j = j; j.state = .waiting; j.note = ""; j.newBytes = 0; j.made = nil; j.asked = 0; j.kept = nil; j.onlyOld = nil; j.origin = j.origin ?? j.run; j.run = run; return j
+        }
+    }
+
     /// The app's own copies of shared videos that nobody needs any more: all made, and no job left with them.
     public static func spentCopies(_ run: [Job], left: [Job]) -> [Place] {
         var out: [Place] = []
         for p in run.flatMap(\.clips).map(\.place) where p.isCopy && !out.contains(p) {
             let uses = { (j: Job) in j.clips.contains { $0.place == p } }
-            if run.filter(uses).allSatisfy({ $0.state == .done && $0.made != nil }), !left.contains(where: uses) { out.append(p) }
+            // A test minute never uses a copy up: the whole video is still to be made from it.
+            let mine = run.filter { uses($0) && $0.test != true }
+            if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), !left.contains(where: uses) { out.append(p) }
         }
         return out
     }

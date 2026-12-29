@@ -1,0 +1,8 @@
+Queue and trust: your 9 picks, and your 3 of 29 Dec.
+1. Videos: "Tick all" is always above the list now. Search and filters are still there after you close and open the app.
+2. Filter › Twice: the copy that is not needed has Remove. It asks first.
+3. Sizes, with a video of 1.5 minutes or more: "Test minute" makes one minute from the middle to look at.
+4. Queue: the heading says how long is left. Allow notices: you are told when the queue is done.
+5. After each video: "Date, place and length kept". An orange eye warns when the new one looks less sharp.
+6. Under 20 % battery without the charger, the queue waits; "Go on anyway" goes on.
+7. Settings › Queue: Two videos at once, the notice, Stop on low battery.

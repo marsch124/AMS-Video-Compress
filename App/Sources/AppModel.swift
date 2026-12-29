@@ -10,12 +10,12 @@ import UIKit
 
 struct Edit: Equatable { var name: String?; var tags: [String] = []; var from: Double = 0; var to: Double? }
 
-/// What the list shows and in what order (0.5). Fresh at every start.
-struct Finding: Equatable {
-    enum Source: String, CaseIterable, Identifiable { case all, files, photos; var id: String { rawValue } }
-    enum Sort { case biggest, gain }
+/// What the list shows and in what order (0.5). Kept from one start of the app to the next since 0.6.
+struct Finding: Equatable, Codable {
+    enum Source: String, CaseIterable, Identifiable, Codable { case all, files, photos; var id: String { rawValue } }
+    enum Sort: String, Codable { case biggest, gain }
     /// Places where videos are often forgotten.
-    enum Spot: String { case downloads, whatsapp }
+    enum Spot: String, Codable { case downloads, whatsapp }
     var source = Source.all, sort = Sort.biggest, text = ""
     var oldAndBig = false, fourK = false, long = false, oldFormat = false, screen = false, twice = false
     /// The smaller copies this app made are listed too. Off: they are left out.
@@ -28,7 +28,7 @@ struct Finding: Equatable {
 
 @MainActor @Observable
 final class AppModel {
-    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
 
     var photoItems: [VideoItem] = [] { didSet { reindex() } }
     var fileItems: [VideoItem] = [] { didSet { reindex() } }
@@ -48,7 +48,17 @@ final class AppModel {
     var loading = false
     var photoAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     /// The search, the sorting and the filters of the list.
-    var finding = Finding() { didSet { if finding != oldValue { relist() } } }
+    var finding = Finding() { didSet { if finding != oldValue { relist(); keepFinding() } } }
+    /// 0.6: the search, the sorting and the filters are there again at the next start. Tests and pictures start fresh.
+    private static let keepsFinding = !LaunchArg.has("-demo") || LaunchArg.has("-keepfinding")
+    private func keepFinding() { if AppModel.keepsFinding { UserDefaults.standard.set(try? JSONEncoder().encode(finding), forKey: "finding") } }
+    /// Everything was read once since the start: only then may a kept choice be dropped because its videos are gone.
+    private var photosRead = false
+    private var macReadOnce = false
+    private var settled: Bool {
+        let photos = photoAccess == .authorized || photoAccess == .limited
+        return !loading && !macLoading && (photosRead || !photos || AppModel.isDemo) && (macReadOnce || macFolders.allSatisfy { $0.url == nil })
+    }
     /// The rows in order, and every video by its id: made once per change, not at every redraw.
     private(set) var shown: [VideoItem] = []
     private var index: [String: VideoItem] = [:]
@@ -67,11 +77,28 @@ final class AppModel {
     var hasFast: Bool { thirty || picked.contains { v in Rules.every(fps: facts(v).fps) > 1 || (rates[v.id] == nil && { if case .photos = v.place { true } else { false } }()) } }
     var limitMB = UserDefaults.standard.object(forKey: "limitMB") as? Int ?? 500 { didSet { UserDefaults.standard.set(limitMB, forKey: "limitMB") } }
     var jobs: [Job] = [] { didSet { saveJobs() } }
-    var progress = 0.0
-    var fetching: Double?
+    /// How far each size is that is being made just now (0…1), and how far its fetch from iCloud is.
+    private(set) var parts: [UUID: Double] = [:]
+    private(set) var fetchings: [UUID: Double] = [:]
     var paused = false
     /// The system took the time away, not the user: goes on by itself when the app is open again.
     var pausedBySystem = false
+    /// 0.6: the battery is low and the charger is not in. Goes on by itself at the charger.
+    private(set) var pausedByPower = false
+    /// The battery in percent when the queue stopped for it.
+    private(set) var batteryAt = 0
+    /// "Go on anyway" was pressed: the low battery is not asked about again until the charger was in.
+    private var powerOverride = false
+    /// The switches of the queue (0.6). Tests and pictures set them by launch words and keep nothing.
+    var twoAtOnce = AppModel.setting("twoAtOnce", false, "-two") { didSet { AppModel.keep("twoAtOnce", twoAtOnce); go() } }
+    var stopOnLowBattery = AppModel.setting("lowBattery", true, nil) { didSet { AppModel.keep("lowBattery", stopOnLowBattery); checkPower() } }
+    var noticeWhenDone = AppModel.setting("notice", true, nil) { didSet { AppModel.keep("notice", noticeWhenDone); if noticeWhenDone, !AppModel.isDemo { Notice.ask() } } }
+    /// Mac: old files that are removed wait 30 days in the app before they go to the Trash.
+    var keepOld = AppModel.setting("keepOld", true, "-keepold") { didSet { AppModel.keep("keepOld", keepOld) } }
+    private static func setting(_ key: String, _ normal: Bool, _ word: String?) -> Bool {
+        LaunchArg.has("-demo") ? (word.map(LaunchArg.has) ?? normal) : (UserDefaults.standard.object(forKey: key) as? Bool) ?? normal
+    }
+    private static func keep(_ key: String, _ on: Bool) { if !isDemo { UserDefaults.standard.set(on, forKey: key) } }
     var comparing: String?
     var sheet: Sheet?
     var message: String?
@@ -79,11 +106,18 @@ final class AppModel {
     var knownTags: [String] = []
     var tab = 0
 
-    private var handle: Handle?
-    private var runningID: UUID?
-    private var worker: Task<Void, Never>?
+    private var handles: [UUID: Handle] = [:]
+    /// The sizes being made just now, each with its own piece of work.
+    private var live: [UUID: Task<Void, Never>] = [:]
     private var loader: Task<Void, Never>?
-    private var opener: Task<OpenVideo, Error>?
+    private var openers: [UUID: Task<OpenVideo, Error>] = [:]
+    /// How long each running size has really been worked on (pauses not counted), and when it last moved.
+    private var worked: [UUID: (time: Double, last: Date?)] = [:]
+    /// Seconds of work for one second of video, from the videos made since the app started.
+    private var pace: Double?
+    /// The sizes worked on since the queue last stood still: what the notice at the end counts.
+    private var stretch = Set<UUID>()
+    private var powerTask: Task<Void, Never>?
     private var breaks = 0
     private var photosChanged = true
     private var watch: PhotosWatch?
@@ -109,6 +143,10 @@ final class AppModel {
             MainActor.assumeIsolated { self?.readCloud() }
         }
         if !AppModel.isDemo { Library.sweep() }
+        if AppModel.keepsFinding, let d = UserDefaults.standard.data(forKey: "finding"), let f = try? JSONDecoder().decode(Finding.self, from: d) { finding = f }
+        #if os(macOS)
+        keptOld = Library.sweepKept()
+        #endif
         cloud?.synchronize(); readCloud()
         readPhotoFacts(); checkMade(now: true)
     }
@@ -141,6 +179,9 @@ final class AppModel {
     @ObservationIgnored private var hay: [String: String] = [:]
     private var copyOf: [String: String] = [:]
     private var twinOf: [String: [String]] = [:]
+    /// Under "Twice": the pairs stand together, the one to keep first. And those that are not the one to keep.
+    private var twinOrder: [String: (group: Int, rank: Int)] = [:]
+    private var spareTwins = Set<String>()
     private var gains: [String: (bytes: Int64, fps: Double, gain: Int64)] = [:]
     /// What this app made on this device, and which of it is still where it was saved.
     // Pictures and tests start without the note of an earlier run.
@@ -208,9 +249,14 @@ final class AppModel {
         copyOf = copies
         // The same video twice. A copy the app holds of a shared video is not counted: it goes by itself.
         let plain = all.filter { !ours.contains($0.id) }
-        var tw: [String: [String]] = [:]
-        for g in Find.twins(plain.filter { !$0.place.isCopy }.map { (id: $0.id, bytes: $0.facts.bytes, seconds: $0.facts.seconds) }) { for id in g { tw[id] = g.filter { $0 != id } } }
-        twinOf = tw
+        var tw: [String: [String]] = [:], order: [String: (group: Int, rank: Int)] = [:], spare = Set<String>()
+        for (n, g) in Find.twins(plain.filter { !$0.place.isCopy }.map { (id: $0.id, bytes: $0.facts.bytes, seconds: $0.facts.seconds) }).enumerated() {
+            for id in g { tw[id] = g.filter { $0 != id } }
+            // 0.6: which of them is the one to keep; the others carry the Remove button under Twice.
+            let kept = Find.keepOrder(g.compactMap { id in index[id].map { Find.Twin(id: id, isPhoto: $0.isPhoto, path: $0.path) } })
+            for (i, id) in kept.enumerated() { order[id] = (n, i); if i > 0 { spare.insert(id) } }
+        }
+        twinOf = tw; twinOrder = order; spareTwins = spare
         var g: [String: (bytes: Int64, fps: Double, gain: Int64)] = [:]
         for v in all { let f = known(v); if let o = gains[v.id], o.bytes == f.bytes, o.fps == f.fps { g[v.id] = o } else { g[v.id] = (f.bytes, f.fps, Find.gain(f)) } }
         gains = g
@@ -237,14 +283,16 @@ final class AppModel {
         if t != trips { trips = t; nameTrips() }
         hay = [:]
         // A choice that is no longer there (its last video went) must not leave the list empty for no visible reason.
+        // 0.6: the choices are kept between starts, so nothing is dropped before every video was read once.
         var f = finding
-        if let x = f.camera, cams[x] == nil { f.camera = nil }
-        if let x = f.year, years[x] == nil { f.year = nil }
+        let settled = settled
+        if settled, let x = f.camera, cams[x] == nil { f.camera = nil }
+        if settled, let x = f.year, years[x] == nil { f.year = nil }
         // The same trip with one video more or fewer is still that trip.
         // If its first video went, the trip that covers the same days; and if none does, the choice stays: the list then says why it is empty.
         if let x = f.trip { f.trip = t.first { $0.id == x.id } ?? t.first { $0.from <= x.to && $0.to >= x.from } ?? x }
-        if f.source == .files, c.files == 0 { f.source = .all }
-        if f.source == .photos, c.photos == 0 { f.source = .all }
+        if settled, f.source == .files, c.files == 0 { f.source = .all }
+        if settled, f.source == .photos, c.photos == 0 { f.source = .all }
         if f != finding { finding = f } else { relist() }
     }
     /// The search or a filter changed: which videos are listed, in what order, and what they add up to.
@@ -269,7 +317,7 @@ final class AppModel {
             if !text.isEmpty, !Find.matches(text, folded: searchText(v)) { return false }
             return true
         }
-        if f.twice { l.sort { $0.facts.bytes != $1.facts.bytes ? $0.facts.bytes > $1.facts.bytes : $0.facts.seconds != $1.facts.seconds ? $0.facts.seconds < $1.facts.seconds : $0.id < $1.id } }
+        if f.twice { l.sort { let a = twinOrder[$0.id] ?? (.max, 0), b = twinOrder[$1.id] ?? (.max, 0); return a.group != b.group ? a.group < b.group : a.rank != b.rank ? a.rank < b.rank : $0.id < $1.id } }
         else if f.sort == .gain { l.sort { let a = gain($0), b = gain($1); return a != b ? a > b : $0.facts.bytes > $1.facts.bytes } }
         else { l.sort { $0.facts.bytes > $1.facts.bytes } }
         shown = l
@@ -303,6 +351,96 @@ final class AppModel {
     }
     func untickAll() { let here = Set(shown.map(\.id)); selected.removeAll(where: here.contains); if let f = focus, !selected.contains(f) { focus = selected.first } }
     func clearFinding() { albumIDs = []; finding = Finding() }
+
+    // MARK: The same video twice: removing the one that is not needed (0.6)
+
+    /// Under "Twice": this is not the one to keep, so its row has the Remove button.
+    func isSpare(_ v: VideoItem) -> Bool { spareTwins.contains(v.id) && v.special == nil && v.facts.seconds > 0 }
+    /// The row whose Remove button was pressed: the app asks first.
+    var removeAsk: VideoItem?
+    /// Where removed videos go, said before anything is removed.
+    func whereGoes(_ p: [Place]) -> String {
+        let photos = p.filter { if case .photos = $0 { true } else { false } }.count, files = p.count - photos
+        var s: [String] = []
+        if photos > 0 { s.append("Photos asks once more, and keeps \(photos == 1 ? "it" : "them") 30 days in Recently Deleted.") }
+        if files > 0 {
+            #if os(macOS)
+            // Only a file on this Mac's own disk can be kept: the app's folder is there.
+            let away = p.contains { if case .file(_, let path) = $0 { path.hasPrefix("/Volumes/") } else { false } }
+            s.append(keepOld ? "Files are kept \(Trust.keepDays) days in the app, then go to the Trash." + (away ? " A file on another disk goes to the Trash at once." : "") : "Files go to the Trash.")
+            #else
+            s.append("Files go to the Trash.")
+            #endif
+        }
+        return s.joined(separator: " ")
+    }
+    func removeWords(_ v: VideoItem) -> String {
+        let stays = twins(v).first { !spareTwins.contains($0.id) } ?? twins(v).first
+        return "“\(title(v))” in \(home(v)), \(Words.size(v.facts.bytes)). The same video stays in \(stays.map(home) ?? "its other place"). " + whereGoes([v.place])
+    }
+    /// Removes the second of the same video twice, after the question. Not before the app has made sure, in this very moment,
+    /// that the other one is there, has the same weight and (two files) the same content, and is not the very same file.
+    func removeTwin(_ v: VideoItem) async {
+        // One at a time: two checks side by side could each lean on the video the other is about to remove.
+        guard twinBusy == nil, !removingOld, isSpare(v), index[v.id] != nil else { return }
+        twinBusy = v.id; defer { twinBusy = nil }
+        if jobs.contains(where: { j in [.waiting, .running].contains(j.state) && j.clips.contains { $0.place == v.place } }) { message = "This video is still in the queue."; return }
+        let others = twins(v).map(\.place), bytes = v.facts.bytes, place = v.place
+        let same = await Task.detached(priority: .userInitiated) { () -> Place? in
+            guard Library.exists(place), Library.bytes(place) == bytes else { return nil }
+            for o in others where Library.exists(o) && Library.bytes(o) == bytes { if await Library.isOtherCopy(place, o) { return o } }
+            return nil
+        }.value
+        // Comparing can take a while: looked at once more, in this moment.
+        if jobs.contains(where: { j in [.waiting, .running].contains(j.state) && j.clips.contains { $0.place == place } }) { message = "This video is still in the queue."; return }
+        let safe = same.map { Library.exists($0) && Library.bytes($0) == bytes } ?? false
+        guard safe else {
+            let cloud = ([place] + others).contains { if case .photos = $0 { true } else { Library.isCloudOnly($0) } }
+            message = "Nothing was removed: the app could not make sure that the same video is still in the other place." + (cloud ? " It compares the two videos themselves; one that is only in iCloud cannot be read here." : "")
+            photosChanged = true; loadPhotos(); return
+        }
+        let gone = await Library.remove([place], keep: keepOld)
+        guard !gone.isEmpty else { message = "Nothing was removed."; return }
+        count(Totals(bytes: bytes, videos: 1))
+        forget(gone); refreshKept()
+    }
+    /// The video whose second copy is being checked and removed right now: its button says so.
+    private(set) var twinBusy: String?
+    /// Removed videos leave the lists at once, and no card offers them again.
+    private func forget(_ gone: [Place]) {
+        for i in jobs.indices {
+            let mine = jobs[i].clips.map(\.place).filter { gone.contains($0) && jobs[i].oldGone?.contains($0) != true }
+            if !mine.isEmpty { jobs[i].oldGone = (jobs[i].oldGone ?? []) + mine }
+        }
+        #if os(macOS)
+        macGone.formUnion(macItems.filter { gone.contains($0.place) }.map(\.id))
+        #endif
+        fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
+        tidySelection()
+    }
+    #if os(macOS)
+    // MARK: Old files kept 30 days (0.6, Mac)
+
+    private(set) var keptOld: [KeptOld] = []
+    var keptBytes: Int64 { keptOld.reduce(0) { $0 + $1.bytes } }
+    /// Also sends to the Trash what was kept for 30 days: at the start, when the app comes to the front, and when the page opens.
+    func refreshKept() { keptOld = Library.sweepKept() }
+    /// Back to its folder. Says where it is when that was not possible, or why it failed; nil = it is back where it was.
+    func putBack(_ k: KeptOld) -> String? {
+        do {
+            let u = try Library.putBack(k); refreshKept(); macRead = .distantPast; lookThroughMac()
+            let was = URL(fileURLWithPath: k.from).deletingLastPathComponent().path
+            return k.from.isEmpty || u.deletingLastPathComponent().path != was ? "Its old folder could not be used. “\(u.lastPathComponent)” is now in the folder \(u.deletingLastPathComponent().lastPathComponent)." : nil
+        } catch { return "“\(k.name)” could not be put back. \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)" }
+    }
+    /// "Remove now": to the Trash.
+    func removeKept(_ l: [KeptOld]) -> String? {
+        let stuck = Library.dropKept(l); refreshKept()
+        return stuck.isEmpty ? nil : stuck.count == 1 ? "“\(stuck[0].name)” could not be moved to the Trash." : "\(stuck.count) videos could not be moved to the Trash."
+    }
+    #else
+    func refreshKept() {}
+    #endif
     /// An album as filter: its videos are read once, when it is chosen.
     func pick(album a: Album?) { albumIDs = a.map { Library.albumVideos($0.id) } ?? []; finding.album = a; relist() }
     /// "Torremolinos · 20 – 27 Dec 2026"; without a name while Apple has not been asked, or does not know the place.
@@ -462,7 +600,7 @@ final class AppModel {
                 guard let self else { return }
                 if over { self.photoItems = items } else if first { self.photoItems += items }
                 if over {
-                    self.loading = false
+                    self.loading = false; self.photosRead = true
                     self.tidySelection()
                     self.loadAlbums(); self.learnAll(); self.checkMade(now: true)
                 }
@@ -528,7 +666,8 @@ final class AppModel {
         macTask = Task.detached(priority: .userInitiated) { [weak self] in
             await Library.mac(roots, have: have) { items, over, keys, unread, silent, left in
                 guard let self, !Task.isCancelled else { return }
-                if over { self.macLeft = left; self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.tidySelection() }
+                let items = items.filter { !Library.isKept($0.place) }
+                if over { self.macLeft = left; self.macItems = items.filter { !self.macGone.contains($0.id) }.map { v in v.special == Library.cloudWord ? self.fetched[v.id].flatMap { Library.isCloudOnly($0.place) ? nil : $0 } ?? v : v }; self.macKeys = keys; self.macUnread = Array(Set(unread)).sorted(); self.macSilent = silent; self.macLoading = false; self.macFirst = false; self.macReadOnce = true; self.tidySelection(); self.reindex() }
                 else { let there = Set(self.macItems.map(\.id)); let new = items.filter { !there.contains($0.id) && !self.macGone.contains($0.id) }; if !new.isEmpty { self.macItems += new } }
             }
         }
@@ -742,7 +881,7 @@ final class AppModel {
             // Two sizes that come out the same: once is enough.
             if before.contains(p) { same += 1; continue }; before.append(p)
             new.append(Job(run: run, clips: [clip(v)], name: name(title(v), c), tags: edits[v.id]?.tags ?? [], choice: c, limitMB: limitMB, oldBytes: facts(v).bytes, planBytes: p.bytes))
-            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p); new[new.count - 1].thirty = thirty
+            new[new.count - 1].before = format(v); new[new.count - 1].after = Words.newFormat(p); new[new.count - 1].thirty = thirty; new[new.count - 1].seconds = facts(v).seconds
         } }
         guard !new.isEmpty else { return }
         put(new)
@@ -883,88 +1022,243 @@ final class AppModel {
         var tags: [String] = []; for v in order { for t in edits[v.id]?.tags ?? [] where !tags.contains(t) { tags.append(t) } }
         let new = SizeChoice.allCases.filter(sizes.contains).map { c in
             Job(run: run, clips: order.map(clip), name: name(n, c), tags: tags, choice: c, limitMB: limitMB, oldBytes: old, planBytes: min(order.reduce(Int64(0)) { $0 + ((try? plan($1, c, thirty: false).get().bytes) ?? facts($1).bytes) }, old, c == .under ? Int64(limitMB) * 1_000_000 : .max))
-        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); return j }   // joined videos keep all pictures: their rates may differ
+        }.map { j in var j = j; j.before = "\(order.count) videos joined"; j.after = Words.newFormat(nil); j.seconds = order.reduce(0) { $0 + facts($1).seconds }; return j }   // joined videos keep all pictures: their rates may differ
         put(new)
     }
     private func put(_ new: [Job]) {
         jobs += new; selected = []; focus = nil; edits = [:]; tab = 1
-        go()
+        askForNotices(); go()
+    }
+    /// The system's question whether the app may show notices, once, when the first video goes into the queue.
+    private func askForNotices() { if noticeWhenDone, !AppModel.isDemo { Notice.ask() } }
+
+    // MARK: A test minute (0.6)
+
+    /// The video in front is long enough for a test minute, and a size is ticked.
+    var canTest: Bool { focus.flatMap(item).map { v in v.special == nil && !sizes.isEmpty && Trust.testPiece(from: clip(v).from, to: clip(v).to ?? known(v).seconds) != nil } ?? false }
+    /// One minute from the middle of the video in front, in every ticked size: made and saved like any video, to look at
+    /// before the whole one is made. The ticks stay as they are, and its old video is never offered for removal.
+    /// True when it went into the queue.
+    @discardableResult func addTestMinute() -> Bool {
+        guard let v = focus.flatMap(item), v.special == nil, let piece = Trust.testPiece(from: clip(v).from, to: clip(v).to ?? known(v).seconds) else { return false }
+        let run = UUID(), whole = facts(v), part = known(v).cut(to: Trust.testSeconds)
+        // "Under": the minute gets its share of the limit, so it looks the way the whole video will.
+        let share = Double(limitMB) * Trust.testSeconds / max(whole.seconds, Trust.testSeconds)
+        var new: [Job] = [], before: [Plan] = []
+        for c in SizeChoice.allCases where sizes.contains(c) {
+            guard case .success(let p) = Rules.plan(part, c, limitMB: c == .under ? share : Double(limitMB), mustBeSmaller: false, thirty: thirty), !before.contains(p) else { continue }
+            before.append(p)
+            var j = Job(run: run, clips: [Clip(id: v.id, place: v.place, from: piece.from, to: piece.to)], name: name(title(v) + " test", c), tags: [], choice: c, limitMB: limitMB, oldBytes: part.bytes, planBytes: p.bytes)
+            j.before = format(v); j.after = Words.newFormat(p); j.thirty = thirty; j.seconds = Trust.testSeconds; j.test = true
+            if c == .under { j.limit = share }
+            new.append(j)
+        }
+        guard !new.isEmpty else { message = "A test minute cannot be made here: the limit is too low for this video."; return false }
+        jobs += new; askForNotices(); go()
+        return true
     }
 
-    var running: Job? { jobs.first { $0.state == .running } }
+    // MARK: Try again (0.6)
+
+    var failed: [Job] { jobs.filter { $0.state == .failed } }
+    /// The failed sizes (of this run, or all of them) wait once more, at the end of the queue, as a run of their own.
+    func retryFailed(_ run: [Job]? = nil) { jobs = Queue.retry(jobs, only: run.map { Set($0.map(\.id)) }, run: UUID()); go() }
+
+    var running: [Job] { jobs.filter { $0.state == .running } }
     var waiting: [Job] { jobs.filter { $0.state == .waiting } }
     /// Videos, not copies.
     var open: Int { Queue.groups(jobs).filter { Queue.state($0) != .done }.count }
+    /// How far a running size is, and how far its fetch from iCloud.
+    func part(_ j: Job) -> Double { parts[j.id] ?? 0 }
+    func fetching(_ j: Job) -> Double? { fetchings[j.id] }
 
+    /// How many videos are made at the same time (0.6: "Two videos at once").
+    var lanes: Int { twoAtOnce ? 2 : 1 }
     /// Nothing is being made just now.
-    var idle: Bool { worker == nil }
+    var idle: Bool { live.isEmpty }
+    /// How long the whole queue still needs, in seconds. nil while that cannot be said: just started, paused,
+    /// or a queue kept by an older version (it does not know how long its videos are).
+    var timeLeft: Double? {
+        guard !paused, !live.isEmpty else { return nil }
+        return Trust.timeLeft(running: running.map { ($0.seconds ?? 0, parts[$0.id] ?? 0, worked[$0.id]?.time ?? 0) }, waiting: waiting.map { $0.seconds ?? 0 }, pace: pace, lanes: lanes)
+    }
+
+    /// Starts as many waiting sizes as there are free places: one, or two with "Two videos at once".
     func go() {
-        guard worker == nil, !paused, Queue.next(jobs) != nil else { return }
+        // Waiting for the charger, and it is in by now (or the switch was turned off): go on at once, not at the next look.
+        if pausedByPower, chargerIn() { resume(); return }
+        guard !paused, Queue.next(jobs) != nil else { return }
+        if lowBattery() { holdForPower(); return }
+        while live.count < lanes, let j = Queue.next(jobs) {
+            if live.isEmpty { wake() }
+            set(j.id) { $0.state = .running }
+            stretch.insert(j.id)
+            live[j.id] = Task { [weak self] in
+                guard let self else { return }
+                let on = await self.work(j)
+                self.live[j.id] = nil
+                if on { self.go() }
+                if self.live.isEmpty { self.rested() }
+            }
+        }
+    }
+    private func wake() {
         #if os(iOS)
         BackgroundRun.shared.begin(self)
         UIApplication.shared.isIdleTimerDisabled = true
         #else
-        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making videos smaller")
+        if activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making videos smaller") }
         #endif
-        worker = Task { [weak self] in
-            while let self, !self.paused, let j = Queue.next(self.jobs) { if await !self.work(j) { break } }
-            self?.rested()
-        }
+        watchPower()
     }
     private func rested() {
-        worker = nil
+        // The notice first: once the background time is given back, the system may stop the app at any moment.
+        // So the time is given back only when the system has taken the notice, and only if nothing runs again by then.
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
-        BackgroundRun.shared.end(done: open == 0)
+        // (Waiting for the charger: that notice gives the time back itself.)
+        if !pausedByPower { tellDone { [weak self] in if let self, self.live.isEmpty, !self.pausedByPower { BackgroundRun.shared.end(done: self.open == 0) } } }
         #else
+        if !pausedByPower { tellDone {} }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
         #endif
         loadPhotos()
         // The video chip was taken away: try again by itself while the app is in front.
-        guard open > 0, !paused, breaks < 4 else { return }
+        guard open > 0, !paused, breaks < 4 * lanes else { return }
         #if os(iOS)
         guard UIApplication.shared.applicationState == .active else { return }
         #endif
         Task { try? await Task.sleep(for: .seconds(2)); go() }
     }
-    func pause() { paused = true; handle?.pause() }
-    func systemPause() { if !paused { pausedBySystem = true; pause() } }
-    func cameToFront() { breaks = 0; checkMade(); if trips.prefix(30).contains(where: { tripNames[$0.id] == nil }) { nameTrips() }; if pausedBySystem { resume() } else { go() } }
-    func resume() { paused = false; pausedBySystem = false; handle?.resume()
+    /// The app is the one the user is looking at.
+    private var inFront: Bool {
         #if os(iOS)
-        if worker != nil { BackgroundRun.shared.begin(self) }
+        UIApplication.shared.applicationState == .active
+        #else
+        NSApp.isActive
         #endif
+    }
+    /// 0.6: nothing is left to make. Said by a notice when the app is not in front; in front, the card with the questions says it.
+    private func tellDone(then: @escaping @MainActor @Sendable () -> Void) {
+        guard Queue.next(jobs) == nil, !stretch.isEmpty else { then(); return }
+        let mine = jobs.filter { stretch.contains($0.id) }; stretch = []
+        let done = mine.filter { $0.state == .done }, bad = mine.filter { $0.state == .failed }.count
+        guard noticeWhenDone, !AppModel.isDemo, !inFront, !done.isEmpty || bad > 0 else { then(); return }
+        var words: [String] = []
+        if !done.isEmpty { words.append("\(done.count) new \(done.count == 1 ? "video" : "videos"), \(Words.size(done.reduce(0) { $0 + $1.newBytes })) in all") }
+        if bad > 0 { words.append("\(bad) could not be made") }
+        Notice.tell("The queue is done", words.joined(separator: " · "), then: then)
+    }
+    func pause() { paused = true; for h in handles.values { h.pause() }; for id in worked.keys { worked[id]?.last = nil } }
+    func systemPause() { if !paused { pausedBySystem = true; pause() } }
+    func cameToFront() {
+        breaks = 0; checkMade(); if trips.prefix(30).contains(where: { tripNames[$0.id] == nil }) { nameTrips() }
+        checkPower(); refreshKept()
+        if pausedBySystem { resume() } else { go() }
+    }
+    func resume() {
+        // "Go on anyway" without the charger: the user's word counts until the charger was in.
+        if pausedByPower, !chargerIn() { powerOverride = true }
+        paused = false; pausedBySystem = false; pausedByPower = false
+        for h in handles.values { h.resume() }
+        if !live.isEmpty { wake() }
         go()
     }
-    /// Stops the running one and leaves it out; the next one starts.
-    func stop() {
-        guard let id = runningID else { return }
-        if saving.contains(id) { message = "This video is finished and being saved just now. It can no longer be stopped."; return }
-        set(id) { $0.state = .skipped; $0.note = "Stopped" }; paused = false; pausedBySystem = false; handle?.stop(); opener?.cancel()
+    /// Stops these running sizes and leaves them out; the next one starts.
+    func stop(_ ids: [UUID]) {
+        let ids = ids.filter { handles[$0] != nil }
+        guard !ids.isEmpty else { return }
+        if ids.allSatisfy(saving.contains) { message = "This video is finished and being saved just now. It can no longer be stopped."; return }
+        for id in ids where !saving.contains(id) { set(id) { $0.state = .skipped; $0.note = "Stopped" }; handles[id]?.stop(); openers[id]?.cancel() }
+        // Stop also ends a pause, so the next one starts. Not while the queue waits for the charger,
+        // and not while another video is paused beside it (two at once): that one stays paused.
+        if paused, !pausedByPower, handles.keys.allSatisfy(ids.contains) { paused = false; pausedBySystem = false; for h in handles.values { h.resume() } }
     }
     func remove(_ j: Job) { if j.state == .waiting { jobs.removeAll { $0.id == j.id } } }
     func move(_ id: UUID, onto t: UUID) { jobs = Queue.move(jobs, id, onto: t) }
     private func set(_ id: UUID, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == id }) { f(&jobs[i]) } }
 
+    // MARK: Low battery (0.6)
+
+    /// The battery is low, the charger is not in, and the user has not said "go on anyway".
+    private func lowBattery() -> Bool {
+        let p = Power.now()
+        if p.plugged || p.level == nil { powerOverride = false }
+        guard stopOnLowBattery, !powerOverride, Trust.mustWait(level: p.level, plugged: p.plugged) else { return false }
+        batteryAt = Int(((p.level ?? 0) * 100).rounded()); return true
+    }
+    private func holdForPower() {
+        guard !pausedByPower else { return }
+        pausedByPower = true; pause(); watchPower()
+        // While it waits, the device may sleep and the screen may go dark: waiting must not use the battery up.
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = false
+        let rest: @MainActor @Sendable () -> Void = { [weak self] in if let self, self.pausedByPower { BackgroundRun.shared.end(done: false) } }
+        if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting for the charger", "The battery is at \(batteryAt) %. Open the app at the charger and the queue goes on.", then: rest) } else { rest() }
+        #else
+        if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting for the charger", "The battery is at \(batteryAt) %. The queue goes on when the charger is in.") }
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
+        #endif
+    }
+    /// Waiting for the charger ends when it is in (or the battery cannot be read, or the switch was turned off, or the
+    /// battery was charged well over the limit while the app slept), not when the level creeps back over the limit by a point.
+    private func chargerIn() -> Bool {
+        let p = Power.now()
+        if let l = p.level, pausedByPower { batteryAt = Int((l * 100).rounded()) }
+        return !stopOnLowBattery || Trust.mayGoOn(level: p.level, plugged: p.plugged)
+    }
+    /// Looked at when the queue starts, three times a minute while it runs or waits for the charger, and when the app comes to the front.
+    func checkPower() {
+        // "Go on anyway" ends with the charger in, and with the queue it was said for.
+        let p = Power.now()
+        if p.plugged || p.level == nil || (live.isEmpty && Queue.next(jobs) == nil) { powerOverride = false }
+        if pausedByPower { if chargerIn() { resume() } }
+        else if !paused, !live.isEmpty || Queue.next(jobs) != nil, lowBattery() { holdForPower() }
+    }
+    private func watchPower() {
+        guard powerTask == nil else { return }
+        powerTask = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(20))
+                guard let self else { return }
+                self.checkPower()
+                if self.live.isEmpty, !self.pausedByPower { self.powerTask = nil; return }
+            }
+        }
+    }
+
+    /// A running size got further: how far, and the time it was really worked on (a pause or a sleeping device is not counted).
+    private func moved(_ id: UUID, _ p: Double) {
+        let now = Date()
+        if let w = worked[id], let last = w.last { worked[id] = (w.time + min(now.timeIntervalSince(last), 30), now) } else { worked[id] = (worked[id]?.time ?? 0, now) }
+        parts[id] = p; told()
+    }
+
+    private var savingNow = false
     /// Makes one video. False = stop here for now (the app was put away by the system).
     private func work(_ j: Job) async -> Bool {
-        let h = Handle(); handle = h; runningID = j.id; progress = 0; fetching = nil
+        let h = Handle(); handles[j.id] = h; parts[j.id] = 0; fetchings[j.id] = nil; worked[j.id] = nil
+        // Paused in the moment between being chosen and beginning.
+        if paused { h.pause() }
         set(j.id) { $0.state = .running }
-        defer { handle = nil; runningID = nil; fetching = nil }
+        defer { handles[j.id] = nil; parts[j.id] = nil; fetchings[j.id] = nil; worked[j.id] = nil; openers[j.id] = nil }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(j.id.uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: tmp) }
         do {
             var held: [OpenVideo] = [], pieces: [Piece] = []
+            // Tests and pictures: `-fail:<part of a name>` lets those videos fail.
+            if AppModel.isDemo, let f = LaunchArg.value("-fail"), j.name.localizedCaseInsensitiveContains(f) { throw EngineError.broken("The video could not be read.") }
             if case .file? = j.clips.first?.place { _ = try Library.newFolder() }
             guard Library.hasRoom(for: j.planBytes) else { throw EngineError.broken("There is not enough free space.") }
             for c in j.clips {
-                let o = Task { try await Library.open(c.place) { p in Task { @MainActor in if self.runningID == j.id { self.fetching = p < 1 ? p : nil; self.told() } } } }
-                opener = o; defer { opener = nil }
+                let o = Task { try await Library.open(c.place) { p in Task { @MainActor in if self.handles[j.id] === h { self.fetchings[j.id] = p < 1 ? p : nil; self.told() } } } }
+                openers[j.id] = o
                 let v = try await o.value
                 if h.isStopped { throw EngineError.stopped }
-                fetching = nil; held.append(v)
+                fetchings[j.id] = nil; held.append(v)
                 pieces.append(try await Piece(asset: v.asset, from: c.from, to: c.to))
             }
+            openers[j.id] = nil
             if h.isStopped { throw EngineError.stopped }
             var only: String?
             for p in pieces where only == nil {
@@ -979,12 +1273,15 @@ final class AppModel {
                 indexSoon()
                 let f = format(v); set(j.id) { $0.before = f }
             }
-            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined, thirty: j.thirty ?? false) { p in
-                Task { @MainActor in if self.runningID == j.id { self.progress = p; self.told() } }
+            let bytes = try await Compressor.make(pieces, choice: j.choice, limitMB: j.limit ?? Double(j.limitMB), oldBytes: j.oldBytes, out: tmp, handle: h, mustBeSmaller: !j.isCutOrJoined, thirty: j.thirty ?? false) { p in
+                Task { @MainActor in if self.handles[j.id] === h { self.moved(j.id, p) } }
             }
             withExtendedLifetime(held) {}
+            // How fast this device makes videos: for "time left" of those that wait.
+            if let w = worked[j.id]?.time, w > 1, let s = j.seconds, s > 0 { pace = pace.map { ($0 + w / s) / 2 } ?? w / s }
             // Read from the new video itself, not from the plan.
-            if let f = try? await Compressor.facts(AVURLAsset(url: tmp), bytes: bytes) {
+            let new = AVURLAsset(url: tmp)
+            if let f = try? await Compressor.facts(new, bytes: bytes) {
                 // "half the pictures": said from what the two videos really have.
                 var fewer = ""
                 if j.clips.count == 1, let was = try? await Compressor.facts(pieces[0].asset, bytes: 0).fps, was > 0 {
@@ -993,12 +1290,23 @@ final class AppModel {
                 }
                 set(j.id) { $0.after = [Words.format(f), fewer].filter { !$0.isEmpty }.joined(separator: " · ") }
             }
+            // 0.6: what the new video kept of the old one (date, place, length), and how much of its detail, read from the two videos.
+            var long = 0.0
+            for p in pieces { if let r = p.range { long += r.duration.seconds } else { long += (try? await p.asset.load(.duration).seconds) ?? 0 } }
+            var kept = await Compressor.kept(old: pieces[0].asset, new: new, seconds: long)
+            if pieces.count == 1 { kept.detail = await Compressor.detailKept(old: pieces[0].asset, new: new, from: pieces[0].range?.start.seconds ?? 0, seconds: long) }
+            // One video is saved at a time: two that end together under the same name would both find that name free.
+            while savingNow { try? await Task.sleep(for: .milliseconds(100)) }
+            savingNow = true; defer { savingNow = false }
             // Stopped in the last moment, after the video itself was finished.
             guard jobs.first(where: { $0.id == j.id })?.state == .running else { throw EngineError.stopped }
             // The name may have been changed since it was started.
             saving.insert(j.id); defer { saving.remove(j.id) }
             let (made, note) = try await Library.save(tmp, job: jobs.first { $0.id == j.id } ?? j)
-            set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note }
+            // Date and place count as Photos or the Finder shows them for the saved video.
+            let seen = Library.keptWhereSaved(made, old: j.clips[0].place)
+            if seen.photos { kept.date = seen.date; kept.place = seen.place } else if let d = seen.date { kept.date = d && kept.date != false }
+            set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note; $0.kept = kept }
             Library.saving(j.id, nil); breaks = 0
             noteMade(jobs.first { $0.id == j.id } ?? j, made)
             #if os(macOS)
@@ -1010,12 +1318,14 @@ final class AppModel {
         catch EngineError.notSmaller { set(j.id) { $0.state = .skipped; $0.note = Refusal.alreadySmall.words } }
         catch EngineError.noPicture { set(j.id) { $0.state = .failed; $0.note = Refusal.unreadable.words } }
         catch EngineError.broken(let s) { set(j.id) { $0.state = .failed; $0.note = s } }
-        catch { set(j.id) { $0.state = .failed; $0.note = error.localizedDescription } }
+        catch { set(j.id) { $0.state = .failed; $0.note = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription } }
         return true
     }
     private func told() {
         #if os(iOS)
-        BackgroundRun.shared.tell(name: running?.name ?? "", waiting: waiting.count, done: jobs.filter { $0.state == .done }.count, all: jobs.count, part: fetching.map { $0 * 0.3 } ?? (0.3 + progress * 0.7))
+        let run = running
+        BackgroundRun.shared.tell(name: run.first?.name ?? "", running: run.count, waiting: waiting.count, done: jobs.filter { $0.state == .done }.count, all: jobs.count,
+                                  part: run.reduce(0.0) { $0 + (fetchings[$1.id].map { $0 * 0.3 } ?? (0.3 + (parts[$1.id] ?? 0) * 0.7)) }, left: timeLeft.map(Words.left))
         #endif
     }
     private func saveJobs() {
@@ -1030,11 +1340,26 @@ final class AppModel {
     func answered(_ run: [Job], _ n: Int) {
         let ids = Set(run.map(\.id))
         if n >= 2 {
+            // A size of the same old video that is still here (tried again) takes this card's weight along.
+            for j in run where j.test != true {
+                let carry = (j.state == .done ? j.newBytes : 0) + (j.siblings ?? 0)
+                guard carry > 0, let i = jobs.firstIndex(where: { o in !ids.contains(o.id) && o.test != true && o.family == j.family && o.clips.contains { c in j.clips.contains { $0.place == c.place } } }) else { continue }
+                jobs[i].siblings = (jobs[i].siblings ?? 0) + carry
+            }
             jobs.removeAll { ids.contains($0.id) }
             for case .file(let b, let path) in Queue.spentCopies(run, left: jobs) { Inbox.dropCopy(path, in: Library.shared); let p = Place.file(bookmark: b, path: path); fileItems.removeAll { $0.place == p } }
         } else { jobs = jobs.map { j in var j = j; if ids.contains(j.id) { j.asked = max(j.asked, n) }; return j } }
     }
-    func removeOld(_ run: [Job], _ places: [Place]) async {
+    /// A run together with the sizes of it that were tried again (and the other way round): one card speaks for all of them.
+    func kin(_ run: [Job]) -> [Job] {
+        let families = Set(run.map(\.family)), ids = Set(run.map(\.id))
+        return run + jobs.filter { !ids.contains($0.id) && $0.test != true && families.contains($0.family) }
+    }
+    func removeOld(_ mine: [Job], _ places: [Place]) async {
+        // Not while a second copy is being compared: that check leans on a video this card may be about to remove.
+        guard twinBusy == nil, !removingOld else { message = "The app is comparing two videos right now. Try again in a moment."; return }
+        removingOld = true; defer { removingOld = false }
+        let run = kin(mine)
         let weights = Dictionary(places.map { ($0, Library.bytes($0)) }, uniquingKeysWith: { a, _ in a })
         // The new copies must really be there before an old one goes.
         guard run.filter({ $0.state == .done }).allSatisfy({ j in
@@ -1043,19 +1368,18 @@ final class AppModel {
         }) else {
             message = "A new video is not where it was saved, so nothing was removed."; return
         }
-        let gone = await Library.remove(places)
+        let gone = await Library.remove(places, keep: keepOld)
         if gone.isEmpty { message = "Nothing was removed."; return }
         let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
-        let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes }
+        let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes + ($1.siblings ?? 0) }
         count(Totals(bytes: max(0, old - new), videos: gone.count))
-        #if os(macOS)
-        macGone.formUnion(macItems.filter { gone.contains($0.place) }.map(\.id))
-        #endif
-        fileItems.removeAll { gone.contains($0.place) }; macItems.removeAll { gone.contains($0.place) }; photoItems.removeAll { gone.contains($0.place) }
+        forget(gone); refreshKept()
         if gone.count < places.count { message = "\(places.count - gone.count) could not be removed." }
         madeChecked = .distantPast; checkMade()
-        answered(run, 2)
+        // Only this card is answered: a size that was tried again keeps its place in the queue and its own card.
+        answered(mine, 2)
     }
+    private var removingOld = false
 
     // MARK: iCloud: totals and tags
 

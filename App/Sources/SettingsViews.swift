@@ -6,6 +6,8 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     enum Page: String { case home, guide, news }
     @State private var page = Page(rawValue: LaunchArg.value("-page") ?? "") ?? .home
+    /// May the app show notices? Asked from the system when the page opens.
+    @State private var notices: String?
     @State private var picking = false; @State private var folder = (try? Library.newFolder().lastPathComponent) ?? "Not there: choose again"
     var body: some View {
         VStack(spacing: 7) {
@@ -16,9 +18,44 @@ struct SettingsSheet: View {
             }
             ScrollView { VStack(spacing: 6) { switch page { case .home: home; case .guide: guide; case .news: news } } }
         }.padding(10).background(Look.page).macSheet(500, 620).boxID("settings")
+        .task(id: app.noticeWhenDone) {
+            guard !AppModel.isDemo else { return }
+            // After the switch: the system's question may still be open.
+            for wait in [0.0, 1.5, 6] {
+                try? await Task.sleep(for: .seconds(wait))
+                switch await Notice.state() {
+                case .denied: notices = "Switched off for this app in \(systemSettings) › Notifications"
+                case .notDetermined: notices = "The system asks once whether the app may"
+                default: notices = nil
+                }
+            }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let u) = r { let h = u.startAccessingSecurityScopedResource(); UserDefaults.standard.set(Library.bookmark(u), forKey: "newFolder"); if h { u.stopAccessingSecurityScopedResource() }; folder = u.lastPathComponent }
         }
+    }
+    private var systemSettings: String {
+        #if os(macOS)
+        "System Settings"
+        #else
+        "Settings"
+        #endif
+    }
+    /// A row with a switch that works at once.
+    private func toggle(_ s: String, _ c: Color, _ t: String, _ d: String?, _ on: Binding<Bool>, _ id: String) -> some View {
+        HStack { face(s, c, t, d); Toggle(t, isOn: on).labelsHidden().toggleStyle(.switch).tint(Look.act).accessibilityIdentifier(id) }.card(7)
+    }
+    /// 0.6: the queue's switches.
+    @ViewBuilder private var queue: some View {
+        @Bindable var app = app
+        Heading(word: "Queue", symbol: "list.bullet", colour: Look.act)
+        toggle("2.circle.fill", Look.act, "Two videos at once", "Quicker with many videos; each one takes a little longer", $app.twoAtOnce, "set-two")
+        toggle("bell.fill", Look.violet, "Notice when the queue is done", app.noticeWhenDone ? notices ?? "Only while the app is not in front" : nil, $app.noticeWhenDone, "set-notice")
+        if Power.now().level != nil { toggle("battery.25percent", Look.gold, "Stop on low battery", "Under \(Int(Trust.lowBattery * 100)) % the queue waits for the charger", $app.stopOnLowBattery, "set-battery") }
+        #if os(macOS)
+        toggle("clock.arrow.circlepath", Look.brown, "Keep old files \(Trust.keepDays) days", "A removed old file waits in the app, then goes to the Trash", $app.keepOld, "set-keep")
+        row("clock.arrow.circlepath", Look.brown, "Old videos kept", app.keptOld.isEmpty ? "None" : "\(app.keptOld.count) · \(Words.size(app.keptBytes))", "settings-kept") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .kept } }
+        #endif
     }
     @ViewBuilder private var home: some View {
         row("questionmark.circle.fill", Look.blue, "How it works", nil, "settings-guide") { page = .guide }
@@ -36,6 +73,7 @@ struct SettingsSheet: View {
         still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")
         #endif
         row("ruler.fill", Look.plum, "Limit for “Under”", "\(app.limitMB) MB", "settings-limit") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .limit } }
+        queue
         still("externaldrive.fill", Look.indigo, "Saved so far, all devices", "\(Words.size(app.totals.bytes)) in \(app.totals.videos) videos")
         let i = Bundle.main.infoDictionary
         Text("Version \(i?["CFBundleShortVersionString"] as? String ?? "?") (\(i?["CFBundleVersion"] as? String ?? "?"))").font(.subheadline).foregroundStyle(.secondary).padding(6).accessibilityIdentifier("version")

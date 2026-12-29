@@ -279,4 +279,95 @@ final class RulesTests: XCTestCase {
         XCTAssertTrue(Find.matches("harb mor", folded: Find.fold("Harbour Mörning.mov Movies")))
         XCTAssertFalse(Find.matches("harb lake", folded: Find.fold("Harbour morning.mov Movies")))
     }
+
+    // MARK: 0.6, queue and trust
+
+    func testLowBatteryWaitsOnlyWithoutCharger() {
+        XCTAssertTrue(Trust.mustWait(level: 0.20, plugged: false)); XCTAssertTrue(Trust.mustWait(level: 0.05, plugged: false))
+        XCTAssertFalse(Trust.mustWait(level: 0.21, plugged: false)); XCTAssertFalse(Trust.mustWait(level: 0.05, plugged: true))
+        XCTAssertFalse(Trust.mustWait(level: nil, plugged: false), "a Mac without a battery")
+        XCTAssertTrue(Trust.mustWait(level: Double(Float(0.2)), plugged: false), "an iPhone's 20 % is a hair over 0.20")
+        // Waiting ends at the charger, or well over the limit (charged while the app slept), not at one point more.
+        XCTAssertFalse(Trust.mayGoOn(level: 0.21, plugged: false)); XCTAssertTrue(Trust.mayGoOn(level: 0.30, plugged: false))
+        XCTAssertTrue(Trust.mayGoOn(level: 0.05, plugged: true)); XCTAssertTrue(Trust.mayGoOn(level: nil, plugged: false))
+    }
+    func testTheLineSaysWhatWasKeptAndWhatWasLost() {
+        XCTAssertEqual(Trust.line(Kept(date: true, place: true)), "Date, place and length kept")
+        XCTAssertEqual(Trust.line(Kept(date: true, place: nil)), "Date and length kept · the old one has no place")
+        XCTAssertEqual(Trust.line(Kept(date: true, place: false)), "Place not kept · date and length kept")
+        XCTAssertEqual(Trust.line(Kept(date: false, place: false, length: false)), "Date, place and length not kept")
+        XCTAssertEqual(Trust.line(Kept(date: nil, place: nil)), "Length kept · the old one has no date or place")
+        XCTAssertFalse(Kept(date: true, place: nil).lost); XCTAssertTrue(Kept(date: true, place: false).lost); XCTAssertTrue(Kept(length: false).lost)
+        XCTAssertTrue(Kept(detail: 0.3).worse); XCTAssertFalse(Kept(detail: 0.8).worse); XCTAssertFalse(Kept(detail: nil).worse, "not measured is no warning")
+    }
+    func testTheTestMinuteComesFromTheMiddle() {
+        XCTAssertNil(Trust.testPiece(from: 0, to: 89), "too short for a test")
+        let whole = Trust.testPiece(from: 0, to: 600)!; XCTAssertEqual(whole.from, 270); XCTAssertEqual(whole.to, 330)
+        let cut = Trust.testPiece(from: 100, to: 300)!; XCTAssertEqual(cut.from, 170); XCTAssertEqual(cut.to, 230)
+    }
+    func testTimeLeft() {
+        // Nothing to go by yet.
+        XCTAssertNil(Trust.timeLeft(running: [(600, 0.01, 1)], waiting: [], pace: nil, lanes: 1))
+        // Half made in 100 seconds: 100 more. Two waiting ones of the same length at the same pace: 200 each.
+        XCTAssertEqual(Trust.timeLeft(running: [(600, 0.5, 100)], waiting: [], pace: nil, lanes: 1)!, 100, accuracy: 0.01)
+        XCTAssertEqual(Trust.timeLeft(running: [(600, 0.5, 100)], waiting: [600, 600], pace: nil, lanes: 1)!, 500, accuracy: 0.01)
+        // Two at once: half the sum, but never less than the longest one still needs.
+        XCTAssertEqual(Trust.timeLeft(running: [(600, 0.5, 100), (600, 0.5, 100)], waiting: [600, 600], pace: nil, lanes: 2)!, 300, accuracy: 0.01)
+        XCTAssertEqual(Trust.timeLeft(running: [(600, 0.5, 100), (6000, 0.1, 100)], waiting: [], pace: nil, lanes: 2)!, 900, accuracy: 0.01)
+        // Just started: the pace of the videos before.
+        XCTAssertEqual(Trust.timeLeft(running: [(600, 0, 0)], waiting: [300], pace: 0.5, lanes: 1)!, 450, accuracy: 0.01)
+        // A queue from an older version does not know how long its videos are.
+        XCTAssertNil(Trust.timeLeft(running: [(600, 0.5, 100)], waiting: [0], pace: 0.3, lanes: 1))
+        XCTAssertNil(Trust.timeLeft(running: [], waiting: [], pace: 0.3, lanes: 1))
+        XCTAssertEqual(Words.left(20), "less than a minute left"); XCTAssertEqual(Words.left(200), "about 4 min left")
+        XCTAssertEqual(Words.left(4800), "about 80 min left"); XCTAssertEqual(Words.left(5400), "about 1 h 30 min left"); XCTAssertEqual(Words.left(7200), "about 2 h left")
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(Words.daysLeft(since: day, now: day.addingTimeInterval(3600)), "30 days")
+        XCTAssertEqual(Words.daysLeft(since: day, now: day.addingTimeInterval(29.5 * 86_400)), "1 day"); XCTAssertEqual(Words.daysLeft(since: day, now: day.addingTimeInterval(31 * 86_400)), "today")
+    }
+    func testWhichOfTheSameVideoTwiceStays() {
+        let photo = Find.Twin(id: "photo:1", isPhoto: true, path: nil), movies = Find.Twin(id: "file:/Users/x/Movies/Lake.mov", isPhoto: false, path: "/Users/x/Movies/Lake.mov")
+        let down = Find.Twin(id: "file:/Users/x/Downloads/Lake.mov", isPhoto: false, path: "/Users/x/Downloads/Lake.mov"), chat = Find.Twin(id: "file:/Users/x/WhatsApp/a.mov", isPhoto: false, path: "/Users/x/WhatsApp/a.mov")
+        XCTAssertEqual(Find.keepOrder([down, movies, photo]), [photo.id, movies.id, down.id])
+        XCTAssertEqual(Find.keepOrder([chat, movies]).first, movies.id)
+        let deep = Find.Twin(id: "file:/Users/x/Movies/Old/Copies/Lake.mov", isPhoto: false, path: "/Users/x/Movies/Old/Copies/Lake.mov")
+        XCTAssertEqual(Find.keepOrder([deep, movies]), [movies.id, deep.id], "among equals the shorter path stays")
+    }
+    func testTryAgainAndTheTestMinute() {
+        func job(_ place: String, _ state: JobState, run: UUID, test: Bool = false) -> Job {
+            var j = Job(run: run, clips: [Clip(id: "file:" + place, place: .file(bookmark: Data(), path: place))], name: place, tags: [], choice: .iphone, limitMB: 500, oldBytes: 900, planBytes: 300)
+            j.state = state; j.note = state == .failed ? "No room" : ""; j.asked = 2; if test { j.test = true }
+            if state == .done { j.made = .file(bookmark: Data(), path: place + ".new") }
+            return j
+        }
+        let one = UUID(), two = UUID(), new = UUID()
+        let jobs = [job("/a.mov", .failed, run: one), job("/b.mov", .done, run: one), job("/c.mov", .failed, run: two)]
+        let all = Queue.retry(jobs, run: new)
+        XCTAssertEqual(all.map(\.name), ["/b.mov", "/a.mov", "/c.mov"]); XCTAssertEqual(all.map(\.state), [.done, .waiting, .waiting])
+        XCTAssertEqual(all[1].run, new); XCTAssertEqual(all[1].note, ""); XCTAssertEqual(all[1].asked, 0); XCTAssertEqual(all[0].run, one)
+        let some = Queue.retry(jobs, only: [jobs[2].id], run: new)
+        XCTAssertEqual(some.map(\.state), [.failed, .done, .waiting]); XCTAssertEqual(Queue.retry([jobs[1]], run: new), [jobs[1]], "nothing failed, nothing changes")
+        // A finished test minute never offers its old video for removal; the whole video made after it does.
+        let test = job("/d.mov", .done, run: one, test: true), whole = job("/d.mov", .done, run: two)
+        XCTAssertEqual(Queue.removable([test], all: [test]), []); XCTAssertEqual(Queue.removable([whole], all: [test, whole]).count, 1)
+        // A size that was tried again still belongs to its first run: while it is not made, the old video stays.
+        let first = job("/e.mov", .done, run: one), bad = job("/e.mov", .failed, run: one)
+        XCTAssertEqual(Queue.removable([first, bad], all: [first, bad]), [])
+        var again = Queue.retry([first, bad], run: new)
+        XCTAssertEqual(again[1].origin, one); XCTAssertEqual(Queue.removable([first], all: again), [], "it waits")
+        again[1].state = .failed
+        XCTAssertEqual(Queue.removable([again[0]], all: again), [], "failed a second time: the first card must not offer the old video")
+        XCTAssertEqual(Queue.retry(again, run: UUID())[1].origin, one, "a third try still knows its first run")
+        again[1].state = .done; again[1].made = .file(bookmark: Data(), path: "/e2.mov")
+        XCTAssertEqual(Queue.removable([again[0]], all: again).count, 1); XCTAssertEqual(Queue.removable([again[1]], all: again).count, 1)
+        // Removed through one card: not offered by another.
+        again[0].oldGone = [again[0].clips[0].place]
+        XCTAssertEqual(again[1].family, again[0].family)
+        XCTAssertEqual(Queue.removable([again[1]], all: again), [])
+        // A test minute of a shared video does not use its copy up.
+        func shared(_ test: Bool) -> Job { var j = Job(run: one, clips: [Clip(id: "s", place: .file(bookmark: Data(), path: "/inbox/s.mov"))], name: "s", tags: [], choice: .iphone, limitMB: 500, oldBytes: 9, planBytes: 3); j.state = .done; j.made = .file(bookmark: Data(), path: "/s2.mov"); if test { j.test = true }; return j }
+        if shared(false).clips[0].place.isCopy {
+            XCTAssertEqual(Queue.spentCopies([shared(true)], left: []), []); XCTAssertEqual(Queue.spentCopies([shared(false)], left: []).count, 1)
+        }
+    }
 }

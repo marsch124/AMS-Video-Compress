@@ -65,6 +65,50 @@ final class EngineTests: XCTestCase {
         do { _ = try await Compressor.make([Piece(asset: AVURLAsset(url: a))], choice: .memory, limitMB: 500, oldBytes: bytes(a), out: out, handle: h) { _ in }; XCTFail() } catch { XCTAssertEqual(error as? EngineError, .stopped) }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["a.mov"])
     }
+    /// 0.6: what a new video kept is read from the two videos; a new one without the date says so; a starved picture is seen.
+    func testKeptAndDetail() async throws {
+        let src = try await draw("a.mov"), out = dir.appendingPathComponent("new.mov"), old = AVURLAsset(url: src)
+        _ = try await Compressor.make([Piece(asset: old)], choice: .memory, limitMB: 500, oldBytes: bytes(src), out: out) { _ in }
+        let k = await Compressor.kept(old: old, new: AVURLAsset(url: out), seconds: 4)
+        XCTAssertEqual(k.date, true); XCTAssertEqual(k.place, true); XCTAssertTrue(k.length); XCTAssertFalse(k.lost)
+        // Against a video that is too short and has neither date nor place.
+        let bare = dir.appendingPathComponent("bare.mov")
+        let e = AVAssetExportSession(asset: old, presetName: AVAssetExportPresetLowQuality)!
+        e.metadataItemFilter = .forSharing(); e.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 2, timescale: 1))
+        try await e.export(to: bare, as: .mov)
+        let lost = await Compressor.kept(old: old, new: AVURLAsset(url: bare), seconds: 4)
+        XCTAssertEqual(lost.place, false); XCTAssertFalse(lost.length); XCTAssertTrue(lost.lost)
+        // The same picture keeps all of its detail; pure noise squeezed to the smallest size loses nearly all of it.
+        let same = await Compressor.detailKept(old: old, new: old, from: 0, seconds: 4), poor = await Compressor.detailKept(old: old, new: AVURLAsset(url: out), from: 0, seconds: 4)
+        XCTAssertEqual(same ?? 0, 1, accuracy: 0.02); XCTAssertLessThan(poor ?? 1, Trust.worseBelow)
+    }
+    func testTheSamePlaceInTwoWritings() {
+        XCTAssertTrue(Compressor.samePlace("+41.9028+012.4964/", "+41.9028+012.4964/")); XCTAssertTrue(Compressor.samePlace("+41.9028+012.4964/", "+41.90280+12.49640+030.000/"))
+        XCTAssertFalse(Compressor.samePlace("+41.9028+012.4964/", "+41.9128+012.4964/")); XCTAssertFalse(Compressor.samePlace("+41.9028+012.4964/", nil))
+    }
+    /// What a clip of one's own keeps (an MP4 from another camera): KEPT_CLIP=a.mp4.
+    func testKeptOfRealClip() async throws {
+        guard let p = ProcessInfo.processInfo.environment["KEPT_CLIP"] else { throw XCTSkip("no clip") }
+        let src = URL(fileURLWithPath: p), old = AVURLAsset(url: src), out = dir.appendingPathComponent("k.mov"), long = try await old.load(.duration).seconds
+        _ = try await Compressor.make([Piece(asset: old)], choice: .memory, limitMB: 500, oldBytes: bytes(src), out: out, mustBeSmaller: false, progress: { _ in })
+        let k = await Compressor.kept(old: old, new: AVURLAsset(url: out), seconds: long)
+        let place = await Compressor.place(old), moment = await Compressor.moment(old)
+        print("KEPT", Trust.line(k), "| old place", place ?? "none", "| old moment", moment.map { "\($0)" } ?? "none")
+        XCTAssertFalse(k.lost)
+    }
+    /// Measuring the warning's limit on clips of one's own: DETAIL_CLIPS=a.mov:b.mov.
+    func testDetailOfRealClips() async throws {
+        guard let list = ProcessInfo.processInfo.environment["DETAIL_CLIPS"] else { throw XCTSkip("no clips") }
+        for p in list.split(separator: ":") {
+            let src = URL(fileURLWithPath: String(p)), old = AVURLAsset(url: src), long = try await old.load(.duration).seconds
+            for (c, mb) in [(SizeChoice.best, 500.0), (.ipad, 500), (.iphone, 500), (.memory, 500), (.under, 3), (.under, 1), (.under, 0.5), (.under, 0.25)] {
+                let out = dir.appendingPathComponent(UUID().uuidString + ".mov")
+                guard let n = try? await Compressor.make([Piece(asset: old)], choice: c, limitMB: mb, oldBytes: bytes(src), out: out, mustBeSmaller: false, progress: { _ in }) else { print("DETAIL", src.lastPathComponent, c, mb, "not made"); continue }
+                let d = await Compressor.detailKept(old: old, new: AVURLAsset(url: out), from: 0, seconds: long)
+                print("DETAIL", src.lastPathComponent, c, mb, Words.size(n), d.map { String(format: "%.2f", $0) } ?? "nil")
+            }
+        }
+    }
     func real(_ c: SizeChoice, _ mb: Double = 500) async throws {
         guard let p = ProcessInfo.processInfo.environment["REAL_CLIP"] else { throw XCTSkip("no real clip") }
         let src = URL(fileURLWithPath: p), t = Date(), out = dir.appendingPathComponent("r.mov")

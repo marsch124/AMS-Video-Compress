@@ -8,6 +8,8 @@ struct VideoCompressApp: App {
     #if os(macOS)
     @NSApplicationDelegateAdaptor(Quiet.self) private var quiet
     #endif
+    /// 0.6: a tap on the notice "The queue is done" is heard from the first moment. Tests and pictures show no notices.
+    init() { if !LaunchArg.has("-demo") { Notice.listen() } }
     var body: some Scene {
         WindowGroup {
             RootView().environment(app).tint(Look.act)
@@ -35,7 +37,8 @@ final class Quiet: NSObject, NSApplicationDelegate {
         guard LaunchArg.has("-quiet") else { return }
         if let p = LaunchArg.value("-shot") {
             Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in MainActor.assumeIsolated { for w in NSApp.windows { w.alphaValue = 0; w.ignoresMouseEvents = true } } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.shoot(p); exit(0) }
+            // `-wait:<seconds>` (0.6): how long the app works before the picture is taken.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (LaunchArg.value("-wait").flatMap(Double.init) ?? 4)) { self.shoot(p); exit(0) }
         }
         for d in [0.0, 0.2, 0.6, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { for w in NSApp.windows where w.sheetParent == nil { w.setFrame(NSRect(x: -9000, y: 200, width: 1180, height: 780), display: true) } } }
     }
@@ -84,6 +87,12 @@ struct RootView: View {
             case .player(let j): PlayerSheet(jobs: j)
             case .filters: FilterSheet()
             case .leftOut: LeftOutSheet()
+            case .kept:
+                #if os(macOS)
+                KeptSheet()
+                #else
+                EmptyView()
+                #endif
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
@@ -97,6 +106,7 @@ struct RootView: View {
         // iPad window made wider while the size page was open: that page is gone, and nothing may wait for it.
         .onChange(of: width) { _, w in if w == .regular { if choosingSize { app.sheet = nil }; choosingSize = false; closing = false } }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .showQueue)) { _ in app.tab = 1 }
         .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
     }
     private func keywords() {
@@ -181,6 +191,19 @@ struct RootView: View {
         case "settings": app.sheet = .settings
         case "filters": app.sheet = .filters
         case "left": app.sheet = .leftOut
+        case "kept": app.sheet = .kept
+        case "test": app.addTestMinute()
+        // 0.6, the real path of removing the second of the same video twice, and of putting a kept file back; each says what happened.
+        case "remove-twin":
+            app.finding.twice = true
+            for _ in 0..<40 where !app.shown.contains(where: app.isSpare) { try? await Task.sleep(for: .milliseconds(250)) }
+            if let v = app.shown.first(where: app.isSpare) { await app.removeTwin(v); print("TWIN \(v.id): \(app.message ?? "removed"); listed now \(app.shown.count)") } else { print("TWIN none to remove") }
+            fflush(stdout)
+        case "put-back":
+            #if os(macOS)
+            if let k = app.keptOld.first { print("PUTBACK \(k.name): \(app.putBack(k) ?? "back in its folder"); kept now \(app.keptOld.count)") } else { print("PUTBACK nothing kept") }
+            fflush(stdout)
+            #endif
         case "size":
             #if os(iOS)
             choosingSize = width != .regular
