@@ -8,6 +8,21 @@ public enum EngineError: Error, Equatable {
     case refused(Refusal), noPicture, stopped, interrupted, broken(String), notSmaller
 }
 
+public extension EngineError {
+    /// 0.9: what a person is told when a video was not made, one plain line for every case (the odd videos bench reads
+    /// them here: no computer word, no number of the system). The three refusals say what the queue has always said.
+    var words: String {
+        switch self {
+        case .refused(.alreadySmall), .notSmaller: "Already small enough"
+        case .refused(.limitTooLow): "Too long for this limit"
+        case .refused(.unreadable), .noPicture: "Cannot be read as a video"
+        case .stopped: "Stopped"
+        case .interrupted: "Interrupted"
+        case .broken(let s): s.isEmpty ? "The video could not be made." : s
+        }
+    }
+}
+
 /// A video (or its kept part) that is ready to be read.
 public struct Piece: @unchecked Sendable {
     public let asset: AVAsset
@@ -53,9 +68,21 @@ public enum Compressor {
     /// Makes the new video at `out`. It is written beside it first and only gets its name when it was read back and found whole.
     public static func make(_ pieces: [Piece], choice: SizeChoice, limitMB: Double, oldBytes: Int64, out: URL, handle: Handle = Handle(),
                             mustBeSmaller: Bool = true, thirty: Bool = false, turn: Int = 0, fast: Int = 1, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
+        // 0.9: only the engine's own refusals leave here, each with plain words (`EngineError.words`). Before, a file that is
+        // no video (empty, a text, a file cut off before its index) left with the system's own error, and the queue showed
+        // its words ("Cannot Open"). What cannot even be opened is "Cannot be read as a video".
+        do { return try await making(pieces, choice: choice, limitMB: limitMB, oldBytes: oldBytes, out: out, handle: handle, mustBeSmaller: mustBeSmaller, thirty: thirty, turn: turn, fast: fast, progress: progress) }
+        catch let e as EngineError { throw e }
+        catch is CancellationError { throw EngineError.stopped }
+        catch { throw plain(error) == .interrupted ? EngineError.interrupted : EngineError.noPicture }
+    }
+    /// 0.9: the work with the new video's own file (its folder, its weight, its name): a fault here is said as one of writing.
+    private static func filing<T>(_ work: () throws -> T) throws -> T { do { return try work() } catch { throw plain(error, reading: false) } }
+    private static func making(_ pieces: [Piece], choice: SizeChoice, limitMB: Double, oldBytes: Int64, out: URL, handle: Handle,
+                               mustBeSmaller: Bool, thirty: Bool, turn: Int, fast: Int, progress: @escaping @Sendable (Double) -> Void) async throws -> Int64 {
         guard let first = pieces.first else { throw EngineError.noPicture }
         // Its own folder on the same disk: the system leaves helper files beside a video that was stopped.
-        let room = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: out, create: true)
+        let room = try filing { try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: out, create: true) }
         let tmp = room.appendingPathComponent("new.mov")
         defer { try? FileManager.default.removeItem(at: room) }
         let joined = pieces.count > 1 ? try await join(pieces) : nil
@@ -80,7 +107,7 @@ public enum Compressor {
             try await write(asset, video: joined?.1, range: range, plan: plan, metadataFrom: first.asset, to: tmp, handle: handle, seconds: read, turn: turn, fast: fast, progress: progress)
             try await check(tmp, seconds: f.seconds, sound: f.hasSound)
             // Not `resourceValues`: a URL remembers its first answer, and a second try would look like the first.
-            bytes = (try FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
+            bytes = (try filing { try FileManager.default.attributesOfItem(atPath: tmp.path) }[.size] as? NSNumber)?.int64Value ?? 0
             guard choice == .under, Double(bytes) > limitMB * 1_000_000 else { break }
             if go == 3 { throw EngineError.refused(.limitTooLow) }
             plan.videoRate = Int(Double(plan.videoRate) * limitMB * 1_000_000 / Double(bytes) * 0.93)
@@ -88,7 +115,7 @@ public enum Compressor {
         guard bytes > 0 else { throw EngineError.broken("The new video is empty.") }
         if mustBeSmaller, Double(bytes) > Double(oldBytes) * 0.95 { throw EngineError.notSmaller }
         try? FileManager.default.removeItem(at: out)
-        try FileManager.default.moveItem(at: tmp, to: out)
+        try filing { try FileManager.default.moveItem(at: tmp, to: out) }
         return bytes
     }
 
@@ -256,7 +283,7 @@ public enum Compressor {
         guard reader.canAdd(pictureOut) else { throw EngineError.broken("This video cannot be read.") }
         reader.add(pictureOut)
 
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let writer = try filing { try AVAssetWriter(outputURL: url, fileType: .mov) }
         writer.metadata = await marked(try await metadataFrom.load(.metadata)) + carried(metadataFrom)
         writer.shouldOptimizeForNetworkUse = true
         var pressing: [String: Any] = [
@@ -278,7 +305,7 @@ public enum Compressor {
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw EngineError.broken("This device cannot make this kind of video.") }
         let pictureIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         pictureIn.expectsMediaDataInRealTime = false
-        if video == nil { pictureIn.transform = turned(turn, size: natural, quarters: quarters) }
+        if video == nil { pictureIn.transform = fitted(turned(turn, size: natural, quarters: quarters), from: natural, to: CGSize(width: plan.width, height: plan.height)) }
         writer.add(pictureIn)
 
         var lines: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(pictureOut, pictureIn)]
@@ -294,7 +321,7 @@ public enum Compressor {
         }
 
         guard reader.startReading() else { throw plain(reader.error) }
-        guard writer.startWriting() else { reader.cancelReading(); throw plain(writer.error) }
+        guard writer.startWriting() else { reader.cancelReading(); throw plain(writer.error, reading: false) }
         let start = range?.start ?? .zero
         writer.startSession(atSourceTime: start)
 
@@ -327,9 +354,14 @@ public enum Compressor {
         }
         if handle.isStopped { reader.cancelReading(); writer.cancelWriting(); throw EngineError.stopped }
         if reader.status == .failed { writer.cancelWriting(); throw plain(reader.error) }
-        if writer.status == .failed { reader.cancelReading(); throw plain(writer.error) }
+        if writer.status == .failed { reader.cancelReading(); throw plain(writer.error, reading: false) }
+        // 0.9: the new video ends where the old one (or its kept part) ends. Before, it ended with its last picture, so a
+        // last picture that stands for a while (a screen recording where nothing moved any more) was cut short, and from
+        // 0.6 s on the length check threw the new video away: such a video could never be made smaller.
+        let whole = try await asset.load(.duration), stop = range?.end ?? whole
+        if stop.isNumeric, stop > start { writer.endSession(atSourceTime: fast > 1 ? start + CMTimeMultiplyByRatio(stop - start, multiplier: 1, divisor: Int32(fast)) : stop) }
         await work.writer.finishWriting()
-        guard work.writer.status == .completed else { throw plain(work.writer.error) }
+        guard work.writer.status == .completed else { throw plain(work.writer.error, reading: false) }
         progress(1)
     }
 
@@ -342,6 +374,18 @@ public enum Compressor {
         let r = q == 1 ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0) : q == 2 ? CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0) : CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
         let m = t.concatenating(r), box = CGRect(origin: .zero, size: size).applying(m)
         return m.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY))
+    }
+    /// 0.9: the turn mark for the new, smaller picture. The mark of an upright video also says how far the turned picture
+    /// is pushed back into view, counted in points of the old picture (2160 for an upright 4K video). Before, that figure
+    /// went into the new video unchanged, so a picture made smaller began beside the corner (by 180 points for 720 → 540).
+    /// Now the push shrinks with the picture, and a turned picture begins at the corner again.
+    static func fitted(_ t: CGAffineTransform, from old: CGSize, to new: CGSize) -> CGAffineTransform {
+        guard old.width > 0, old.height > 0, new != old else { return t }
+        let turnOnly = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+        let was = CGRect(origin: .zero, size: old).applying(t), now = CGRect(origin: .zero, size: new).applying(turnOnly)
+        // Where the old picture began (the corner, as cameras write it) the new one begins, in its own smaller measure.
+        let k = min(new.width / old.width, new.height / old.height)
+        return CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: was.minX * k - now.minX, ty: was.minY * k - now.minY)
     }
     /// 0.8, time-lapse: the same picture, shown `by` times as soon after the start.
     private static func sooner(_ b: CMSampleBuffer, from start: CMTime, by: Int) -> CMSampleBuffer {
@@ -425,12 +469,23 @@ public enum Compressor {
     private final class Last: @unchecked Sendable { var over = false; var told = -1.0; var seen = 0 }
 
     /// Leaving the app can take the video chip away: that is a break, not a fault of the video.
-    static func plain(_ e: Error?) -> EngineError {
+    /// 0.9: never the system's own words. Before, they went to the screen as they came ("Invalid sample cursor" for a
+    /// video cut off in the middle, "The operation couldn’t be completed. (OSStatus error -12909.)"). Now a fault while
+    /// the old video is read says so, and a fault while the new one is written says that; a full disk is found in both.
+    static func plain(_ e: Error?, reading: Bool = true) -> EngineError {
         guard let e = e as NSError? else { return .broken("The video could not be made.") }
         // -11847 = interrupted, -11819 = the media service was restarted.
         if e.domain == AVFoundationErrorDomain, [-11847, -11819].contains(e.code) { return .interrupted }
-        if e.domain == AVFoundationErrorDomain, e.code == AVError.diskFull.rawValue { return .broken("There is not enough free space.") }
-        return .broken(e.localizedDescription)
+        if isFull(e) { return .broken("There is not enough free space.") }
+        return .broken(reading ? "This video could not be read to its end. It may be damaged." : "The new video could not be written.")
+    }
+    /// A full disk, as the video system, the file system or the system below them says it (also as the reason behind another fault).
+    private static func isFull(_ e: NSError, depth: Int = 0) -> Bool {
+        if e.domain == AVFoundationErrorDomain, e.code == AVError.diskFull.rawValue { return true }
+        if e.domain == NSCocoaErrorDomain, e.code == NSFileWriteOutOfSpaceError { return true }
+        if e.domain == NSPOSIXErrorDomain, e.code == Int(ENOSPC) { return true }
+        guard depth < 4, let under = e.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+        return isFull(under, depth: depth + 1)
     }
 
     /// Read the new video back: it must be as long as the old one, with picture and sound, and pictures from five places
@@ -449,6 +504,7 @@ public enum Compressor {
               let pictures = try? await a.loadTracks(withMediaType: .video), !pictures.isEmpty else { return false }
         if let seconds, abs(long - seconds) >= max(0.6, seconds * 0.01) { return false }
         if sound, ((try? await a.loadTracks(withMediaType: .audio)) ?? []).isEmpty { return false }
+        guard await endIsThere(a) else { return false }
         let g = AVAssetImageGenerator(asset: a); g.maximumSize = CGSize(width: 64, height: 64)
         // Each place may give a picture from a little beside it, never from the next place: they are a quarter apart.
         let near = CMTime(seconds: min(3, long / 12), preferredTimescale: 600)
@@ -458,6 +514,22 @@ public enum Compressor {
             g.requestedTimeToleranceBefore = i == places.count - 1 ? CMTime(seconds: 3, preferredTimescale: 600) : near
             g.requestedTimeToleranceAfter = near
             guard (try? await g.image(at: CMTime(seconds: at, preferredTimescale: 600))) != nil else { return false }
+        }
+        return true
+    }
+
+    /// 0.9: is the end of the video really in its file? A video's index says where each of its pieces lies; the last piece
+    /// of the picture and the last piece of the sound must lie inside the file. Before, a file cut off shortly before its
+    /// end passed as whole (the last tenth of a three-second clip missing: a picture from up to 3 s earlier counts for the
+    /// last of the five places), and the sound was never looked at. True when it cannot be said (not a file of its own).
+    static func endIsThere(_ a: AVAsset) async -> Bool {
+        guard let u = (a as? AVURLAsset)?.url, u.isFileURL, let size = (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.int64Value else { return true }
+        let own = u.resolvingSymlinksInPath().path
+        for t in (try? await a.load(.tracks)) ?? [] {
+            // Only pieces that lie in this very file (a video can point into another one).
+            guard let c = t.makeSampleCursorAtLastSampleInDecodeOrder(), c.currentChunkStorageURL.map({ $0.resolvingSymlinksInPath().path == own }) ?? true else { continue }
+            let r = c.currentSampleStorageRange
+            if r.offset >= 0, r.length > 0, r.offset + r.length > size { return false }
         }
         return true
     }
