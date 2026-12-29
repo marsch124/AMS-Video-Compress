@@ -663,6 +663,13 @@ final class SelfCheck {
         if left.isEmpty { CheckBag.keep([]) }
         return (removed, left)
     }
+    /// At the start of the app (second reviewer): a check that was cut off by closing the app is cleared up now, away from
+    /// the screen, not only when the check is run the next time. Before, its invented videos could stay in the folder for
+    /// new files and in the 30-day list.
+    @MainActor static func tidyAtStart(_ app: AppModel) {
+        guard !CheckBag.left().isEmpty else { return }
+        Task { await Task.detached(priority: .utility) { SelfCheck.clearLeft() }.value; app.refreshKept() }
+    }
     /// At the start of a run: what an earlier run left when the app was closed in the middle of it.
     nonisolated static func clearLeft() {
         let fm = FileManager.default, left = CheckBag.left()

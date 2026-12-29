@@ -807,8 +807,8 @@ struct AfterRun: View {
                 Text(chosen.count == 1 ? "Remove the old video?" : "Remove \(chosen.count) old videos?").font(Look.heading).multilineTextAlignment(.center).accessibilityIdentifier("question-remove")
                 Text(app.whereGoes(chosen)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).accessibilityIdentifier("where-goes")
                 HStack(spacing: 8) {
-                    Button { app.answered(run, 2) } label: { SymbolLabel("Keep old", "archivebox.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("remove-no")
-                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel(app.checkingNew ? "Looking at the new videos…" : "Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
+                    Button { app.answered(run, 2) } label: { SymbolLabel("Keep old", "archivebox.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).disabled(busy).accessibilityIdentifier("remove-no")
+                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel(app.checkingNew ? app.lookingWord : "Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
                 }
                 // 0.8: not sure yet. The old videos stay, and the question comes back tomorrow, in a week or in a month.
                 VStack(spacing: 4) {
@@ -854,6 +854,6 @@ struct AfterRun: View {
                 }
                 Spacer(minLength: 2); Text(Words.size(app.item(at: p)?.facts.bytes ?? Library.bytes(p))).font(.callout.bold()); Tick(on: !off.contains(p))
             }.card(5).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("old-row")
+        }.buttonStyle(.plain).disabled(busy).accessibilityIdentifier("old-row")
     }
 }

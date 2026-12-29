@@ -202,7 +202,7 @@ enum Library {
         return n
     }
     /// nil when it takes longer; the work itself is left behind, never waited for.
-    private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
         let (s, c) = AsyncStream<T?>.makeStream()
         let a = Task { c.yield(await work()); c.finish() }
         let b = Task { try? await Task.sleep(for: .seconds(seconds)); if !Task.isCancelled { c.yield(nil); c.finish(); a.cancel() } }
@@ -469,31 +469,36 @@ enum Library {
     /// nil = fine (or it cannot be told, which never refuses); else the sentence for the row.
     static func landing(for job: Job, way: SaveWay) -> String? {
         guard case .file(let b, let path)? = job.clips.first?.place else { return nil }
-        var folder = try? newFolder()
+        /// What the disk of this folder says to a file of the planned weight, in words; nil = it fits (or the disk gives no figure).
+        func refusal(_ door: URL) -> String? {
+            let held = door.startAccessingSecurityScopedResource(); defer { if held { door.stopAccessingSecurityScopedResource() } }
+            var at = door
+            // The folder may not be made yet: its nearest folder that is there stands on the same disk.
+            while !FileManager.default.fileExists(atPath: at.path), at.path != "/" { at = at.deletingLastPathComponent() }
+            guard let v = try? at.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeMaximumFileSizeKey, .volumeLocalizedNameKey, .volumeIdentifierKey]) else { return nil }
+            // On the disk where it is made, the room was measured already (`hasRoom`), more strictly.
+            let here = (try? temp.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
+            let same = here.flatMap { h in v.volumeIdentifier.map { h.isEqual($0) } } ?? false
+            let disk = v.volumeLocalizedName ?? at.lastPathComponent
+            switch Trust.landing(bytes: job.planBytes, free: same ? nil : v.volumeAvailableCapacity.map(Int64.init), biggest: v.volumeMaximumFileSize.map(Int64.init)) {
+            case .fine: return nil
+            case .full: return "There is not enough room on “\(disk)” for the new video (about \(Words.size(job.planBytes))). Make room there, or choose another folder for new files in Settings."
+            case .tooBigForDisk: return "“\(disk)” takes no file over \(Words.size(Int64(v.volumeMaximumFileSize ?? 0))), and the new video would be about \(Words.size(job.planBytes)). Choose a lighter size, or another folder for new files in Settings."
+            }
+        }
         #if os(macOS)
-        // Beside the old video, under the same conditions as saving itself.
+        // Beside the old video, under the same conditions as saving itself. When it does not fit there, saving falls back
+        // to the folder for new files (and says so on the queue line), so that folder decides (0.9, second reviewer: before
+        // this, a video whose old one lies on an almost full disk was refused although it would have been saved).
         if way.beside, job.clips.count == 1, !Inbox.isCopy(path) {
             let old = url(b, path: path), beside = old.deletingLastPathComponent()
             let h = old.startAccessingSecurityScopedResource(); defer { if h { old.stopAccessingSecurityScopedResource() } }
-            if FileManager.default.isWritableFile(atPath: beside.path) { folder = beside }
+            if FileManager.default.isWritableFile(atPath: beside.path), refusal(beside) == nil { return nil }
         }
         #endif
         // (No folder: saving says so itself, in its own words.)
-        guard let door = folder else { return nil }
-        let held = door.startAccessingSecurityScopedResource(); defer { if held { door.stopAccessingSecurityScopedResource() } }
-        var at = door
-        // The folder may not be made yet: its nearest folder that is there stands on the same disk.
-        while !FileManager.default.fileExists(atPath: at.path), at.path != "/" { at = at.deletingLastPathComponent() }
-        guard let v = try? at.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeMaximumFileSizeKey, .volumeLocalizedNameKey, .volumeIdentifierKey]) else { return nil }
-        // On the disk where it is made, the room was measured already (`hasRoom`), more strictly.
-        let here = (try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
-        let same = here.flatMap { h in v.volumeIdentifier.map { h.isEqual($0) } } ?? false
-        let disk = v.volumeLocalizedName ?? at.lastPathComponent
-        switch Trust.landing(bytes: job.planBytes, free: same ? nil : v.volumeAvailableCapacity.map(Int64.init), biggest: v.volumeMaximumFileSize.map(Int64.init)) {
-        case .fine: return nil
-        case .full: return "There is not enough room on “\(disk)” for the new video (about \(Words.size(job.planBytes))). Make room there, or choose another folder for new files in Settings."
-        case .tooBigForDisk: return "“\(disk)” takes no file over \(Words.size(Int64(v.volumeMaximumFileSize ?? 0))), and the new video would be about \(Words.size(job.planBytes)). Choose a lighter size, or another folder for new files in Settings."
-        }
+        guard let door = try? newFolder() else { return nil }
+        return refusal(door)
     }
     static func hasRoom(for bytes: Int64) -> Bool {
         guard let v = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]), let free = v.volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
@@ -738,7 +743,7 @@ enum Library {
                 // (A Finder that does not answer is not asked again until the app is opened anew: no standing still per file.)
                 guard !finderDeaf else { return }
                 var e: NSDictionary?; NSAppleScript(source: script)?.executeAndReturnError(&e)
-                if let code = e?[NSAppleScript.errorNumber] as? Int { if code == -1712 || code == -1743 { finderDeaf = true }; say("The Finder did not take the comment of a new file (it answered \(code))") }
+                if let code = e?[NSAppleScript.errorNumber] as? Int { if code == -1712 || code == -1743 { finderDeaf = true }; say("The Finder did not take the comment of a new file" + (finderDeaf ? ": it gave no answer, or the Mac does not let the app tell the Finder (System Settings › Privacy & Security › Automation)" : "")) }
             }
         }
         #endif

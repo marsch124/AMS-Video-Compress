@@ -106,7 +106,7 @@ struct RootView: View {
             }
         }
         .alert("AMS Video Compress", isPresented: Binding(get: { !choosingSize && !closing && app.message != nil }, set: { if !$0 { app.message = nil } })) { Button("OK") {} } message: { Text(app.message ?? "") }
-        .task { app.loadPhotos(); app.go(); look(); keywords(); await demo(); await app.listCopies(); await app.takeShared(); await app.settleSpares() }
+        .task { app.loadPhotos(); app.go(); look(); keywords(); SelfCheck.tidyAtStart(app); await demo(); await app.listCopies(); await app.takeShared(); await app.settleSpares() }
         #if os(macOS)
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in app.disksChanged() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in app.disksChanged() }

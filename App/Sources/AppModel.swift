@@ -102,7 +102,10 @@ final class AppModel {
     private var heatOverride = false
     @ObservationIgnored private var heatTold = false
     /// 0.9: the new videos are being opened once more, before their old ones go.
-    private(set) var checkingNew = false
+    private(set) var looking: (done: Int, of: Int)?
+    var checkingNew: Bool { looking != nil }
+    /// "Looking at the new videos… 37 of 500"
+    var lookingWord: String { guard let l = looking else { return "" }; return "Looking at the new videos…" + (l.of > 1 ? " \(l.done + 1) of \(l.of)" : "") }
     /// The switches of the queue (0.6). Tests and pictures set them by launch words and keep nothing.
     var twoAtOnce = AppModel.setting("twoAtOnce", false, "-two") { didSet { AppModel.keep("twoAtOnce", twoAtOnce); go() } }
     var stopOnLowBattery = AppModel.setting("lowBattery", true, nil) { didSet { AppModel.keep("lowBattery", stopOnLowBattery); checkPower() } }
@@ -1697,7 +1700,8 @@ final class AppModel {
     }
     func removeOld(_ mine: [Job], _ places: [Place]) async {
         // Not while a second copy is being compared: that check leans on a video this card may be about to remove.
-        guard twinBusy == nil, !removingOld else { message = "The app is comparing two videos right now. Try again in a moment."; return }
+        guard twinBusy == nil else { message = "The app is comparing two videos right now. Try again in a moment."; return }
+        guard !removingOld else { message = "The app is removing old videos right now. Try again in a moment."; return }
         removingOld = true; defer { removingOld = false }
         let run = kin(mine)
         let weights = Dictionary(places.map { ($0, Library.bytes($0)) }, uniquingKeysWith: { a, _ in a })
@@ -1709,10 +1713,23 @@ final class AppModel {
             message = "A new video is not where it was saved, so nothing was removed."; return
         }
         // 0.9 (his pick 2): and each new video is opened once more, pictures from five places along it, before an old one goes.
-        checkingNew = true
-        var broken: Job?
-        for j in run where j.state == .done && broken == nil { if let m = j.made, await Library.opensNow(m) == false { broken = j } }
-        checkingNew = false
+        // (Second reviewer: only the new videos whose old one is to go; each look has 30 seconds, so a disk that stopped
+        // answering cannot hold the card for good; and the button counts along.)
+        let going = Set(places), toLook = run.filter { j in j.state == .done && j.made != nil && j.clips.contains { going.contains($0.place) } }
+        var broken: Job?, unsure = 0
+        looking = (0, toLook.count); defer { looking = nil }
+        for (n, j) in toLook.enumerated() where broken == nil {
+            looking = (n, toLook.count)
+            guard let m = j.made else { continue }
+            switch (await Library.within(30) { await Library.opensNow(m) }) ?? nil {
+            case false?: broken = j
+            case nil: unsure += 1
+            default: break
+            }
+        }
+        looking = nil
+        // Not opened again is not the same as broken: it was looked at when it was made, and it is there. But it is written down.
+        if broken == nil, unsure > 0 { Library.say("\(unsure) new \(unsure == 1 ? "video lies" : "videos lie") only in iCloud or gave no answer in time, so \(unsure == 1 ? "it was" : "they were") not opened again before the old \(unsure == 1 ? "video" : "videos") went (\(unsure == 1 ? "it was" : "they were") looked at when made)") }
         if let broken {
             Library.say("Before removing old videos, the new video “\(broken.name)” could not be opened, so nothing was removed")
             message = "The new video “\(broken.name)” could not be opened just now, so nothing was removed. Play it once. If it does not play, make it again from the old video."; return
