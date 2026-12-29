@@ -71,11 +71,12 @@ public enum Find {
         for v in all where v.bytes > 0 { byWeight[v.bytes, default: []].append((v.id, v.seconds)) }
         var out: [(Int64, [String])] = []
         for (bytes, l) in byWeight where l.count > 1 {
-            var left = l.sorted { $0.seconds < $1.seconds }
+            // What is left is a part of the sorted list: nothing is moved, also when thousands weigh the same (0.9).
+            var left = l.sorted { $0.seconds < $1.seconds }[...]
             while let first = left.first {
                 let same = left.prefix { abs($0.seconds - first.seconds) < 0.5 }
                 if same.count > 1 { out.append((bytes, same.map(\.id))) }
-                left.removeFirst(same.count)
+                left = left.dropFirst(same.count)
             }
         }
         return out.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1[0] < $1.1[0] }.map(\.1)
@@ -93,16 +94,24 @@ public enum Find {
     /// made by this app has the same moment and the same length, and is lighter. Works on every device, with no list kept.
     /// Gives each such old video the videos that are its smaller copies.
     public static func haveSmallerCopy(_ all: [Seen]) -> [String: [String]] {
-        var made: [Int: [Seen]] = [:]
-        for v in all where v.ours { if let d = v.date { made[Int(d.timeIntervalSince1970.rounded()), default: []].append(v) } }
+        // Sorted by the second and by the length (0.9): files that were copied in one go may all have the same moment, and
+        // then every old video was held against every new one.
+        struct Slot: Hashable { let second: Int, length: Double }
+        var made: [Slot: [(n: Int, v: Seen)]] = [:]
+        for (n, v) in all.enumerated() where v.ours { if let d = v.date { made[Slot(second: Int(d.timeIntervalSince1970.rounded()), length: v.seconds.rounded()), default: []].append((n, v)) } }
         guard !made.isEmpty else { return [:] }
         var out: [String: [String]] = [:]
         for v in all where !v.ours {
             guard let d = v.date else { continue }
-            let t = Int(d.timeIntervalSince1970.rounded())
+            let t = Int(d.timeIntervalSince1970.rounded()), length: Double = v.seconds.rounded()
             // In small typed steps: GitHub's Mac could not work out the one long line.
             var near: [Seen] = []
-            for s in [t - 1, t, t + 1] { near.append(contentsOf: made[s] ?? []) }
+            for s in [t - 1, t, t + 1] {
+                var same: [(n: Int, v: Seen)] = []
+                for x in [length - 1, length, length + 1] { if let m = made[Slot(second: s, length: x)] { same.append(contentsOf: m) } }
+                same.sort { $0.n < $1.n }
+                for m in same { near.append(m.v) }
+            }
             var copies: [String] = []
             for c in near {
                 let sameLength: Bool = abs(c.seconds - v.seconds) < 0.6

@@ -26,14 +26,18 @@ public enum NamePattern {
             let width = String(days.count).count
             return days.indices.map { "\(base) " + String(format: "%0\(width)d", $0 + 1) }
         case .day:
-            var used = Set<String>(), out: [String] = []
+            // `next`: the number to try next for a name that was given before (0.9). Counting up from 2 again for every video
+            // took almost a minute when 20 000 videos were made on one day.
+            var used = Set<String>(), out: [String] = [], next: [String: Int] = [:]
             for d in days {
                 var stem = base
                 if let d {
                     let c = calendar.dateComponents([.year, .month, .day], from: d)
                     stem += String(format: " %04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
                 }
-                let n = Words.freeName(stem) { used.contains($0.lowercased()) }
+                var n = stem, k = next[stem] ?? 1
+                while used.contains(n.lowercased()) { k += 1; n = "\(stem) \(k)" }
+                next[stem] = k
                 used.insert(n.lowercased()); out.append(n)
             }
             return out
@@ -123,12 +127,7 @@ public enum History {
 public extension Queue {
     /// The runs whose question about the old videos waits for its day, oldest first.
     static func parked(_ jobs: [Job], now: Date) -> [[Job]] {
-        var seen = Set<UUID>(), out: [[Job]] = []
-        for j in jobs where seen.insert(j.run).inserted {
-            let run = jobs.filter { $0.run == j.run }
-            if run.contains(where: { $0.asked < 2 }), run.contains(where: { ($0.askAt ?? .distantPast) > now }) { out.append(run) }
-        }
-        return out
+        runs(jobs).filter { run in run.contains { $0.asked < 2 } && run.contains { ($0.askAt ?? .distantPast) > now } }
     }
     /// "Ask again in a week": the run's question waits until `day`. Only a run whose videos are all finished can wait.
     static func later(_ jobs: [Job], run: UUID, until day: Date) -> [Job] {
