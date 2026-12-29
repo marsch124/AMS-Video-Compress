@@ -23,6 +23,15 @@ enum Notice {
             }
         }
     }
+    /// 0.7, "Ask again in a week": a notice on that day. It stays until it is answered or taken back.
+    static func later(_ id: String, at day: Date, _ title: String, _ body: String) {
+        line.async {
+            let c = UNMutableNotificationContent(); c.title = title; c.body = body; c.sound = .default
+            let t = UNTimeIntervalNotificationTrigger(timeInterval: max(60, day.timeIntervalSinceNow), repeats: false)
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: t)) { _ in }
+        }
+    }
+    static func forget(_ id: String) { line.async { UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id]) } }
     /// Set once, when the app starts.
     static let taps = Taps()
     static func listen() { UNUserNotificationCenter.current().delegate = taps }

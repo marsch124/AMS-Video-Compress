@@ -8,6 +8,10 @@ struct SettingsSheet: View {
     @State private var page = Page(rawValue: LaunchArg.value("-page") ?? "") ?? .home
     /// May the app show notices? Asked from the system when the page opens.
     @State private var notices: String?
+    /// 0.7: the folder window is for the second copies this time, and what it said about the chosen folder.
+    @State private var forSecond = false
+    @State private var secondSaid: String?
+    @State private var folderSaid: String?
     @State private var picking = false; @State private var folder = (try? Library.newFolder().lastPathComponent) ?? "Not there: choose again"
     var body: some View {
         VStack(spacing: 7) {
@@ -16,7 +20,8 @@ struct SettingsSheet: View {
                 Text(page == .home ? "Settings" : page == .guide ? "How it works" : "What’s new").font(.title3.bold()); Spacer()
                 Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("settings-done")
             }
-            ScrollView { VStack(spacing: 6) { switch page { case .home: home; case .guide: guide; case .news: news } } }
+            // (`-bottom`: a picture of the end of the page.)
+            ScrollView { VStack(spacing: 6) { switch page { case .home: home; case .guide: guide; case .news: news } } }.defaultScrollAnchor(LaunchArg.has("-bottom") ? .bottom : .top)
         }.padding(10).background(Look.page).macSheet(500, 620).boxID("settings")
         .task(id: app.noticeWhenDone) {
             guard !AppModel.isDemo else { return }
@@ -31,7 +36,9 @@ struct SettingsSheet: View {
             }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
-            if case .success(let u) = r { let h = u.startAccessingSecurityScopedResource(); UserDefaults.standard.set(Library.bookmark(u), forKey: "newFolder"); if h { u.stopAccessingSecurityScopedResource() }; folder = u.lastPathComponent }
+            if case .success(let u) = r, forSecond { secondSaid = app.chooseSecond(u); folderSaid = nil }
+            else if case .success(let u) = r, let s = Library.secondFolder(), s.resolvingSymlinksInPath().path == u.resolvingSymlinksInPath().path { folderSaid = "That folder holds the second copies. Choose another folder for new files, or switch the second copy off first." }
+            else if case .success(let u) = r { folderSaid = nil; let h = u.startAccessingSecurityScopedResource(); UserDefaults.standard.set(Library.bookmark(u), forKey: "newFolder"); if h { u.stopAccessingSecurityScopedResource() }; folder = u.lastPathComponent }
         }
     }
     private var systemSettings: String {
@@ -54,8 +61,39 @@ struct SettingsSheet: View {
         if Power.now().level != nil { toggle("battery.25percent", Look.gold, "Stop on low battery", "Under \(Int(Trust.lowBattery * 100)) % the queue waits for the charger", $app.stopOnLowBattery, "set-battery") }
         #if os(macOS)
         toggle("clock.arrow.circlepath", Look.brown, "Keep old files \(Trust.keepDays) days", "A removed old file waits in the app, then goes to the Trash", $app.keepOld, "set-keep")
-        row("clock.arrow.circlepath", Look.brown, "Old videos kept", app.keptOld.isEmpty ? "None" : "\(app.keptOld.count) · \(Words.size(app.keptBytes))", "settings-kept") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .kept } }
         #endif
+    }
+    /// 0.7: what belongs to the time after a run.
+    @ViewBuilder private var after: some View {
+        Heading(word: "After the run", symbol: "checkmark.circle.fill", colour: Look.indigo)
+        row("text.book.closed.fill", Look.violet, "History", app.history.isEmpty ? "No run yet" : "\(app.history.count) \(app.history.count == 1 ? "run" : "runs")", "settings-history") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .history } }
+        if let name = app.secondName {
+            HStack {
+                face("externaldrive.badge.plus", Look.navy, "Second copy of every new video", secondLine(name))
+                Button { secondSaid = app.chooseSecond(nil); folderSaid = nil } label: { SymbolLabel("Switch off", "xmark") }.buttonStyle(Pill(colour: Look.plum, filled: false)).fixedSize().help("Switch the second copy off. Copies that are made stay.").accessibilityIdentifier("second-off")
+            }.card(7)
+        } else {
+            row("externaldrive.badge.plus", Look.navy, "Second copy of every new video", "Off · choose a folder or disk", "settings-second") { forSecond = true; picking = true }
+        }
+        if let secondSaid { Text(secondSaid).font(.subheadline).card(7).accessibilityIdentifier("second-said") }
+        row("clock.arrow.circlepath", Look.brown, "Removed old videos", goneLine, "settings-kept") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .kept } }
+    }
+    private func secondLine(_ name: String) -> String {
+        let n = app.secondOwed.count
+        if n == 0 { return "In “\(name)”" }
+        return "In “\(name)” · \(n) \(n == 1 ? "copy waits" : "copies wait")" + (app.secondFault.map { ": " + $0 } ?? "")
+    }
+    private var goneLine: String {
+        var parts: [String] = []
+        #if os(macOS)
+        if !app.keptOld.isEmpty { parts.append("\(app.keptOld.count) kept in the app · \(Words.size(app.keptBytes))") }
+        #endif
+        #if os(macOS)
+        if !app.goneLog.isEmpty { parts.append("\(app.goneLog.count) in Photos or the Trash") }
+        #else
+        if !app.goneLog.isEmpty { parts.append("\(app.goneLog.count) in Recently Deleted") }
+        #endif
+        return parts.isEmpty ? "None yet · how to get them back" : parts.joined(separator: " · ")
     }
     @ViewBuilder private var home: some View {
         row("questionmark.circle.fill", Look.blue, "How it works", nil, "settings-guide") { page = .guide }
@@ -67,13 +105,15 @@ struct SettingsSheet: View {
         }
         row("plus", Look.brown, app.macFolders.isEmpty ? "Show the videos on this Mac" : "Add a folder or disk", nil, "settings-mac") { app.chooseMacFolder() }
         row("square.and.arrow.up", Look.plum, "Compress in the Share menu", "Switch it on once: Sharing, then Compress", "settings-share") { if let u = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services") { NSWorkspace.shared.open(u) } }
-        row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { picking = true }
+        row("folder.fill", Look.brown, "Folder for new files", folder, "settings-folder") { forSecond = false; picking = true }
+        if let folderSaid { Text(folderSaid).font(.subheadline).card(7).accessibilityIdentifier("folder-said") }
         if !app.macFolders.isEmpty { row("eye.slash.fill", Look.slate, "Not listed, and why", "What the look through this Mac leaves out", "settings-left") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .leftOut } } }
         #else
         still("folder.fill", Look.brown, "Video files", "New ones are saved in the Files app, in Compress")
         #endif
         row("ruler.fill", Look.plum, "Limit for “Under”", "\(app.limitMB) MB", "settings-limit") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .limit } }
         queue
+        after
         still("externaldrive.fill", Look.indigo, "Saved so far, all devices", "\(Words.size(app.totals.bytes)) in \(app.totals.videos) videos")
         let i = Bundle.main.infoDictionary
         Text("Version \(i?["CFBundleShortVersionString"] as? String ?? "?") (\(i?["CFBundleVersion"] as? String ?? "?"))").font(.subheadline).foregroundStyle(.secondary).padding(6).accessibilityIdentifier("version")

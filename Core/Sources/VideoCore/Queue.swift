@@ -71,6 +71,10 @@ public struct Job: Codable, Sendable, Identifiable, Equatable {
     /// 0.6: the weight of other sizes made from the same old video whose card was closed before this one's:
     /// counted when the old video is removed through this card, so "Saved so far" stays right.
     public var siblings: Int64?
+    /// 0.7, "Ask again in a week": the question about the old videos of this run waits until this day.
+    public var askAt: Date?
+    /// 0.7: the path of the second copy of the new video (Settings › Second copy).
+    public var second: String?
     /// A size that was tried again and the run it came from belong together.
     public var family: UUID { origin ?? run }
     /// The user wants this one made even when it does not get smaller.
@@ -127,12 +131,13 @@ public enum Queue {
     }
 
     /// The oldest run that is finished and still has a question open.
-    public static func runToAsk(_ jobs: [Job]) -> [Job] {
+    /// 0.7: a run whose question waits for its day ("Ask again in a week") is left out until then.
+    public static func runToAsk(_ jobs: [Job], now: Date = Date()) -> [Job] {
         var seen = Set<UUID>()
         for j in jobs where seen.insert(j.run).inserted {
             let run = jobs.filter { $0.run == j.run }
             let over = run.allSatisfy { [.done, .failed, .skipped].contains($0.state) }
-            if over, run.contains(where: { $0.asked < 2 }) { return run }
+            if over, run.contains(where: { $0.asked < 2 }), !run.contains(where: { ($0.askAt ?? .distantPast) > now }) { return run }
         }
         return []
     }
@@ -160,7 +165,7 @@ public enum Queue {
         guard !again.isEmpty else { return jobs }
         let ids = Set(again.map(\.id))
         return jobs.filter { !ids.contains($0.id) } + again.map { j in
-            var j = j; j.state = .waiting; j.note = ""; j.newBytes = 0; j.made = nil; j.asked = 0; j.kept = nil; j.onlyOld = nil; j.origin = j.origin ?? j.run; j.run = run; return j
+            var j = j; j.state = .waiting; j.note = ""; j.newBytes = 0; j.made = nil; j.asked = 0; j.kept = nil; j.onlyOld = nil; j.askAt = nil; j.second = nil; j.origin = j.origin ?? j.run; j.run = run; return j
         }
     }
 

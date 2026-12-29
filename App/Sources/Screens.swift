@@ -459,11 +459,12 @@ struct QueuePane: View {
     private struct Card: Identifiable { let jobs: [Job]; var id: UUID { jobs[0].id } }
     var body: some View {
         // Every video stands in one place only: running, waiting or done.
-        let all = Queue.groups(app.jobs).map(Card.init), waiting = all.filter { Queue.state($0.jobs) == .waiting }, over = all.filter { Queue.state($0.jobs) == .done }
+        // 0.7: a run whose question waits a week ("Ask again in a week") stands in its own part at the end.
+        let all = Queue.groups(app.jobs.filter { $0.askAt == nil }).map(Card.init), waiting = all.filter { Queue.state($0.jobs) == .waiting }, over = all.filter { Queue.state($0.jobs) == .done }, parked = app.parked
         ScrollView {
             VStack(spacing: 5) {
                 // 0.6: with "Two videos at once" two cards run; the heading says how long the whole queue still needs.
-                let run = all.filter { Queue.state($0.jobs) == .running }, bad = app.failed.count
+                let run = all.filter { Queue.state($0.jobs) == .running }, failed = app.failed.filter { $0.askAt == nil }, bad = failed.count
                 if app.pausedByPower, !run.isEmpty || !waiting.isEmpty { powerCard }
                 if !run.isEmpty {
                     Heading(word: app.paused ? "Paused" : (["Running"] + [app.timeLeft.map(Words.left)].compactMap { $0 }).joined(separator: " · "), symbol: app.paused ? "pause.fill" : "play.fill", colour: Look.act)
@@ -476,15 +477,34 @@ struct QueuePane: View {
                     HStack(spacing: 6) {
                         if over.isEmpty { Spacer() } else { Heading(word: "Done", symbol: "checkmark.circle.fill", colour: Look.indigo) }
                         // 0.6: every failed size waits once more.
-                        if bad > 0 { Button { app.retryFailed() } label: { SymbolLabel("Try again · \(bad) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).fixedSize().accessibilityIdentifier("retry-failed") }
+                        if bad > 0 { Button { app.retryFailed(failed) } label: { SymbolLabel("Try again · \(bad) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).fixedSize().accessibilityIdentifier("retry-failed") }
                     }
                     ForEach(over) { c in VStack(spacing: 5) { face(c); lines(c); keptLines(c) }.card(7) }
                 }
-                if app.jobs.isEmpty { VStack(spacing: 8) { Image(systemName: "list.bullet").font(.system(size: 38)).foregroundStyle(Look.act); Text("Nothing is waiting.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8) }
+                if !parked.isEmpty {
+                    Heading(word: "Old videos to decide · \(parked.count)", symbol: "hourglass", colour: Look.indigo)
+                    ForEach(parked, id: \.[0].run) { laterRow($0) }
+                }
+                if all.isEmpty, parked.isEmpty { VStack(spacing: 8) { Image(systemName: "list.bullet").font(.system(size: 38)).foregroundStyle(Look.act); Text("Nothing is waiting.").font(.headline) }.frame(maxWidth: .infinity, minHeight: 110).card(8) }
             }.coordinateSpace(.named("queue"))
         }.boxID("queue").onGeometryChange(for: Bool.self) { $0.size.width < 360 } action: { narrow = $0 }
     }
     private func title(_ c: Card) -> String { Queue.leader(c.jobs).baseName }
+    /// 0.7: a run whose old videos are still to be decided about. "Ask now" brings its question back at once.
+    private func laterRow(_ run: [Job]) -> some View {
+        let places = Queue.removable(run, all: app.jobs), old = places.count, keys = Set(places.map(\.key)), day = run.compactMap(\.askAt).max() ?? Date()
+        // The weight of exactly the old videos that are counted (each once, also with two sizes).
+        let weight = Queue.groups(run.filter { $0.test != true }).filter { g in !g[0].clips.isEmpty && g[0].clips.allSatisfy { keys.contains($0.place.key) } }.reduce(Int64(0)) { $0 + $1[0].oldBytes }
+        return HStack(spacing: 8) {
+            Badge(symbol: "hourglass", colour: Look.indigo)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(old) old \(old == 1 ? "video" : "videos")" + (weight > 0 ? " · \(Words.size(weight))" : "")).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text("The app asks again on \(day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 2)
+            Button { app.askNow(run) } label: { SymbolLabel("Ask now", "questionmark.circle.fill") }.buttonStyle(Pill(colour: Look.indigo)).fixedSize().accessibilityIdentifier("later-now")
+        }.card(7).boxID("later-row")
+    }
     /// 0.6: the battery is low and the charger is not in.
     private var powerCard: some View {
         HStack(spacing: 8) {
@@ -559,6 +579,13 @@ struct QueuePane: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            // 0.7: the buttons of a finished size stay on its card: Name, Compare, Show where it is, Share.
+            if j.state == .done, let made = j.made {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let s = app.secondWords(j) { SecondLine(words: s.words, ok: s.ok) }
+                    MadeTools(j: j, made: made)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
     private func nameButton(_ c: Card) -> some View { Button { app.sheet = .nameJob(c.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).accessibilityIdentifier("queue-name") }
@@ -639,8 +666,6 @@ struct DoneRow: View {
             JobFace(j: j, place: app.whereSaved(j))
             if j.state == .done {
                 if !j.note.isEmpty { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                // The new video can still get its name and tags now that it is made.
-                Button { app.sheet = .nameJob(j.id) } label: { SymbolLabel("Name", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).accessibilityIdentifier("after-name")
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Look.indigo).accessibilityLabel("Done")
             }
             else { Text(j.note).font(.caption.weight(.semibold)).foregroundStyle(j.state == .failed ? Look.alarm : .secondary).multilineTextAlignment(.trailing).frame(maxWidth: 130, alignment: .trailing) }
@@ -648,6 +673,9 @@ struct DoneRow: View {
             // 0.6: what the new video kept of the old one, read from the two videos; and a warning when it looks clearly less sharp.
             // Under the row, as wide as the card: on iPhone the words were cut off beside the Name button.
             if j.state == .done, let k = j.kept { KeptLine(kept: k); if k.worse { WorseLine() } }
+            // 0.7: its second copy, and the buttons of the new video: Name, Compare, Show where it is, Share.
+            if j.state == .done, let s = app.secondWords(j) { SecondLine(words: s.words, ok: s.ok) }
+            if j.state == .done, let made = j.made { MadeTools(j: j, made: made) }
         }.card(5)
     }
 }
@@ -656,9 +684,9 @@ struct DoneRow: View {
 
 struct AfterRun: View {
     @Environment(AppModel.self) private var app
-    @State private var off: Set<Place> = []
+    private var off: Set<Place> { app.tickOff[run.first?.run ?? UUID()] ?? [] }
     @State private var busy = false
-    /// How tall the rows are, measured: the card is as tall as its rows, up to 350 points; with more it scrolls.
+    /// How tall the rows are, measured: the card is as tall as its rows, up to 430 points (350 before 0.7; the rows got buttons); with more it scrolls.
     @State private var tall: CGFloat = 80
     let run: [Job]
     var body: some View {
@@ -668,9 +696,21 @@ struct AfterRun: View {
         let rows = VStack(spacing: 5) { if stage == 0 || places.isEmpty { ForEach(run) { DoneRow(j: $0) } } else { ForEach(places, id: \.self) { old($0) } } }
         VStack(spacing: 8) {
             Hero(symbol: done.isEmpty ? "exclamationmark.circle.fill" : "checkmark.circle.fill", big: done.isEmpty ? "No new videos" : "\(done.count) new \(done.count == 1 ? "video" : "videos")", small: done.isEmpty ? "Nothing was changed" : "\(Words.size(done.reduce(0) { $0 + $1.newBytes })) in all")
-            ScrollView { rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 } }.frame(height: min(350, tall)).scrollBounceBehavior(.basedOnSize)
+            ScrollView { rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 } }.frame(height: min(430, tall)).scrollBounceBehavior(.basedOnSize)
             // 0.6: the sizes that failed can wait once more; they then get their own questions.
-            if !bad.isEmpty { Button { app.retryFailed(bad) } label: { SymbolLabel("Try again · \(bad.count) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("after-retry") }
+            // 0.7: one name for all videos of the run, with a number or the day.
+            let many = done.isEmpty ? 0 : app.runVideos(run[0].run).count
+            let back = stage == 1 && !done.isEmpty && !places.isEmpty
+            if !bad.isEmpty || many > 1 || back {
+                // (In one line in the middle when they fit; otherwise they wrap.)
+                let tools = Group {
+                    // 0.7: at the question about the old videos, the way back to the new ones and their buttons (Compare, Show, Share).
+                    if back { Button { app.lookAgain(run) } label: { SymbolLabel("Back to the new videos", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act, filled: false)).disabled(busy).accessibilityIdentifier("after-back") }
+                    if !bad.isEmpty { Button { app.retryFailed(bad) } label: { SymbolLabel("Try again · \(bad.count) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("after-retry") }
+                    if many > 1 { Button { app.sheet = .nameRun(run[0].run) } label: { SymbolLabel("Name all \(many)", "tag.fill") }.buttonStyle(Pill(colour: Look.brown)).disabled(app.renaming).help("One name for all videos of this run, with a number or the day").accessibilityIdentifier("after-name-all") }
+                }
+                ViewThatFits(in: .horizontal) { HStack(spacing: 6) { tools }; Flow(gap: 6) { tools } }
+            }
             if app.renaming { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Giving the new name").font(.subheadline) }.accessibilityIdentifier("renaming") }
             // 0.6: said from the first moment, also beside "Show the new video?".
             // (All failed sizes tried again share one card: a test minute can sit beside a whole video there.)
@@ -687,12 +727,15 @@ struct AfterRun: View {
                 }
             } else {
                 let chosen = places.filter { !off.contains($0) }
+                if run.contains(where: { $0.askAt != nil }) { Text("You wanted to be asked again.").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityIdentifier("asked-again") }
                 Text(chosen.count == 1 ? "Remove the old video?" : "Remove \(chosen.count) old videos?").font(.title2.bold()).accessibilityIdentifier("question-remove")
                 Text(app.whereGoes(chosen)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).accessibilityIdentifier("where-goes")
                 HStack(spacing: 8) {
                     Button { app.answered(run, 2) } label: { SymbolLabel("Keep old", "archivebox.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("remove-no")
                     Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel("Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
                 }
+                // 0.7: not sure yet. The old videos stay, and the question comes back in a week.
+                Button { app.askLater(run) } label: { SymbolLabel("Ask again in a week", "hourglass") }.buttonStyle(Pill(colour: Look.indigo, filled: false, big: true, wide: true)).disabled(busy).accessibilityIdentifier("remove-later")
             }
         }
         .padding(12).frame(maxWidth: 460).background(Look.page, in: RoundedRectangle(cornerRadius: 22, style: .continuous)).compositingGroup().shadow(color: .black.opacity(0.35), radius: 24).padding(10).boxID("after-run")
@@ -700,8 +743,11 @@ struct AfterRun: View {
         // Likewise videos joined from HDR: their full colours are only in the old ones.
         // 0.6: and a video whose new one did not keep everything, or looks clearly less sharp.
         // A size that was tried again counts too, though it is on another card.
-        .onAppear { off = Set(kin.flatMap { j in j.clips.filter { $0.from > 0 || $0.to != nil || j.onlyOld != nil || doubt(j) != nil } }.map(\.place)) }
+        // (A size tried again can finish later, while the card is open: its old video is unticked then, once.)
+        .onAppear { app.untick(run, unsure(kin)) }
+        .onChange(of: unsure(kin)) { _, n in app.untick(run, n) }
     }
+    private func unsure(_ kin: [Job]) -> Set<Place> { Set(kin.flatMap { j in j.clips.filter { $0.from > 0 || $0.to != nil || j.onlyOld != nil || doubt(j) != nil } }.map(\.place)) }
     /// Why the old video of this size is not ticked by itself (0.6), or nil.
     private func doubt(_ j: Job) -> String? {
         guard j.state == .done, let k = j.kept else { return nil }
@@ -710,7 +756,7 @@ struct AfterRun: View {
     private func old(_ p: Place) -> some View {
         let kin = app.kin(run)
         let clip = run.flatMap(\.clips).first { $0.place == p }, cut = kin.flatMap(\.clips).contains { $0.place == p && ($0.from > 0 || $0.to != nil) }, only = kin.first { $0.onlyOld != nil && $0.clips.contains { $0.place == p } }?.onlyOld ?? kin.filter { $0.clips.contains { $0.place == p } }.compactMap(doubt).first
-        return Button { if off.contains(p) { off.remove(p) } else { off.insert(p) } } label: {
+        return Button { app.tick(run, p) } label: {
             HStack(spacing: 8) {
                 Thumb(place: p, id: clip?.id ?? "")
                 VStack(alignment: .leading, spacing: 0) {

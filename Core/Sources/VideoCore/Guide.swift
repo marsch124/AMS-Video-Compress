@@ -27,6 +27,29 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.7", date: "29 Dec 2026", new: [
+            "After the run: your 11 picks of 28 Dec.",
+            "Buttons on every finished video: Name, Compare, Show and Share stand under each new video on the card after the run, and on its Done card in the queue while the other videos of the run are still being made. At “Remove the old videos?” the button “Back to the new videos” shows them again. After both questions, Show and Share are in the History.",
+            "Show in Finder (Mac): opens the folder with the new video selected. On iPhone and iPad the button says “Show in Files” and opens the app’s folder in Files.",
+            "Show in Photos (Mac): for a video saved in Photos, Photos comes to the front with that video. The Mac asks once whether the app may steer Photos. On iPhone and iPad the button says “Open Photos”: Photos cannot be sent to one video there, so the row says under which day it is sorted.",
+            "Share: opens the system’s Share window with the new video, for AirDrop, Messages, Mail and the rest. A video saved in Photos is written out as a file first; the button says “Getting ready…” meanwhile.",
+            "Compare, old and new side by side: the old and the new video play together from the same moment. “Side by side” shows both whole; “Slide” lays them over each other with a line to drag. The zoom button goes 100, 200, 400 %; drag to move the picture. It is offered while the old video is still there, for a video made from one old video.",
+            "One name for a whole run: “Name all 3” on the card after the run. Type one name and choose what follows it: a number (“Summer 1”, “Summer 2”; the oldest video is number 1; from ten videos on “Summer 01”) or the day (“Summer 2026-08-12”; two videos of one day get “… 2”). The page shows every new name before you save. Each size keeps its word at the end.",
+            "Ask again in a week: a third answer at “Remove the old videos?”. The old videos stay and the card closes. The run waits in the queue under “Old videos to decide” with the day the app asks again. After seven days the question comes back by itself, with a notice on that day if notices are allowed. “Ask now” brings it back at once. An old video you removed yourself in the meantime is no longer asked about.",
+            "History: a button beside the cog on the Mac, and at the top of Queue on iPhone; also in Settings. Every run that made a video, newest first: the day and time, each new video with its size, what it weighs, where it was saved and whether its old one was removed, and “148 MB became 31 MB” for the run. Show and Share work from there too. A video that is no longer where it was saved says so. “Clear the history” empties the list; no video is touched. The history is kept on this device, up to 400 runs.",
+            "A second copy of every new video: Settings › After the run › “Second copy of every new video”. Choose a folder or a disk; from then on each new video is also copied there, under the same name. The copies are made behind the queue, so a slow disk never holds it up. While the disk is not connected or is full, the copies wait and are made when it is back; the row and Settings say how many wait and why. A new name goes to the copy too. “Switch off” ends it; copies that are made stay.",
+            "Removed old videos, and how to get them back: Settings › After the run › “Removed old videos”. Every old video the app removed is listed with its weight, the day, and where it is now: in Photos’ Recently Deleted with the days left of 30, or in the Trash until it is emptied. Each part says in one line how to get a video back, with a button that opens Photos or the Trash. On the Mac the files the app keeps for 30 days are the first part of the same page, with Put back and Remove now as before.",
+            "Mac: the name is also the title in Photos. A new video saved in Photos gets its name as its title there, so Photos finds it by name.",
+            "Mac: the tags are also keywords in Photos. The tags you give a video are set as Photos keywords; a tag you take off is taken off there too.",
+        ], changed: [
+            "The Name button of a finished video stands in a row with the new buttons, under the video. Before, it stood alone at the right of the row.",
+            "“Old videos kept” (Mac, Settings › Queue) is now part of “Removed old videos” under Settings › After the run. Before, it was its own page.",
+            "Settings has a new part “After the run”: History, Second copy of every new video, Removed old videos.",
+            "The card after a run can be 430 points tall before it scrolls. Before: 350.",
+            "The ticks at “Remove the old videos?” stay as you set them: when a page opens over the card, when the question comes back after a week, and after the app was closed. Before, they were set anew each time.",
+            "iPhone and iPad: the question before removing says “Files go to Recently Deleted in the Files app”. Before, it said “to the Trash”.",
+            "A run that waits for “Ask again in a week” is not listed under Done; it stands under “Old videos to decide”.",
+        ], fixed: []),
         Entry(version: "0.6", date: "29 Dec 2026", new: [
             "Queue and trust: your 9 picks of 28 Dec, and your 3 of 29 Dec.",
             "Time left: the heading of the queue says “Running · about 4 min left” for the whole queue. It is counted from how fast the videos are really made, so it appears a few seconds after the first one starts and gets better as it goes. On iPhone the Lock Screen says it too.",

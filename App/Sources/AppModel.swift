@@ -28,7 +28,7 @@ struct Finding: Equatable, Codable {
 
 @MainActor @Observable
 final class AppModel {
-    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept; var id: String { switch self { case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
+    enum Sheet: Identifiable { case name(String), nameJob(UUID), join, settings, player([Job]), limit, filters, leftOut, kept, history, nameRun(UUID), compareJob(UUID); var id: String { switch self { case .history: "history"; case .nameRun(let i): "r" + i.uuidString; case .compareJob(let i): "c" + i.uuidString; case .name(let i): "n" + i; case .nameJob(let i): "j" + i.uuidString; case .join: "join"; case .settings: "settings"; case .player: "player"; case .limit: "limit"; case .filters: "filters"; case .leftOut: "leftOut"; case .kept: "kept" } } }
 
     var photoItems: [VideoItem] = [] { didSet { reindex() } }
     var fileItems: [VideoItem] = [] { didSet { reindex() } }
@@ -106,6 +106,38 @@ final class AppModel {
     var knownTags: [String] = []
     var tab = 0
 
+    // After the run (0.7). What these do is in After.swift.
+    /// Every run that made a video, newest first (42).
+    var history: [Past] = AppModel.isDemo ? [] : Library.historyList()
+    /// Which new videos of the history are still where they were saved; nil until the page has looked.
+    var historyThere: Set<UUID>?
+    /// New videos of the history of which the app cannot tell now whether they are there (Photos may not be asked, a disk is away).
+    var historyUnsure: Set<UUID> = []
+    /// Old videos removed through the app that went to Photos' Recently Deleted or to the Trash (50).
+    var goneLog: [Gone] = AppModel.isDemo ? [] : Library.goneList()
+    /// The name of the folder or disk for second copies (49); nil = off.
+    var secondName: String? = Library.secondName()
+    /// New videos whose second copy is still to be made, the one being copied just now, and why the last one failed.
+    var secondOwed: [SecondOwed] = AppModel.isDemo ? [] : Library.owedList()
+    var secondBusy: UUID?
+    var secondFault: String?
+    @ObservationIgnored var secondTask: Task<Void, Never>?
+    @ObservationIgnored var secondSwept = false
+    /// Counted up when a day may have passed, so the card of a run that waited a week comes back (47).
+    var clock = 0
+    @ObservationIgnored var laterTask: Task<Void, Never>?
+    /// The new video being made ready for the Share window (43).
+    var sharing: Place?
+    /// 0.7: the old videos unticked on the card after a run, per run. They live here, not in the card: the card is drawn anew
+    /// when another run's card comes first, and the ticks must not come back by themselves.
+    var tickOff: [UUID: Set<Place>] = [:]
+    /// The old videos that were unticked once by the app itself (cut, not everything kept, less sharp): never a second time.
+    @ObservationIgnored var tickSaid: [UUID: Set<Place>] = [:]
+    #if os(macOS)
+    /// Kept files that were put back: they did not go to the Trash.
+    @ObservationIgnored var putBackIDs = Set<UUID>()
+    #endif
+
     private var handles: [UUID: Handle] = [:]
     /// The sizes being made just now, each with its own piece of work.
     private var live: [UUID: Task<Void, Never>] = [:]
@@ -130,12 +162,13 @@ final class AppModel {
         #if os(macOS)
         openMacFolders()   // before the queue: its files may lie in them
         #endif
+        var found: [UUID] = []
         if !AppModel.isDemo, let d = try? Data(contentsOf: jobsFile), let j = try? JSONDecoder().decode([Job].self, from: d) {
             // Finished and asked: no need to keep it.
             jobs = Queue.afterRestart(j.map { x in
                 // Saved just before the app was closed: do not make it twice.
                 guard x.state == .running, let p = Library.saved(x.id) else { return x }
-                var x = x; x.state = .done; x.made = p; x.newBytes = Library.bytes(p); return x
+                var x = x; x.state = .done; x.made = p; x.newBytes = Library.bytes(p); found.append(x.id); return x
             }).filter { !([.done, .failed, .skipped].contains($0.state) && $0.asked >= 2) }
             jobs = Queue.groups(jobs).flatMap { $0 }   // a queue of 0.1 may have its sizes apart
         }
@@ -145,8 +178,15 @@ final class AppModel {
         if !AppModel.isDemo { Library.sweep() }
         if AppModel.keepsFinding, let d = UserDefaults.standard.data(forKey: "finding"), let f = try? JSONDecoder().decode(Finding.self, from: d) { finding = f }
         #if os(macOS)
-        keptOld = Library.sweepKept()
+        let was = AppModel.isDemo && !LaunchArg.has("-keepold") ? [] : Library.keptList()
+        keptOld = Library.sweepKept(); noteKeptGone(was)
         #endif
+        if !AppModel.isDemo { readTicks() }
+        settleLater()
+        // 0.7: a video saved in the moment the app was closed still gets its line in the history and its second copy;
+        // and second copies that waited are made now, not only when the app comes to the front.
+        for j in jobs where found.contains(j.id) { notePast(j); if let m = j.made { owe(j, m) } }
+        settleSecond()
         cloud?.synchronize(); readCloud()
         readPhotoFacts(); checkMade(now: true)
     }
@@ -369,7 +409,7 @@ final class AppModel {
             let away = p.contains { if case .file(_, let path) = $0 { path.hasPrefix("/Volumes/") } else { false } }
             s.append(keepOld ? "Files are kept \(Trust.keepDays) days in the app, then go to the Trash." + (away ? " A file on another disk goes to the Trash at once." : "") : "Files go to the Trash.")
             #else
-            s.append("Files go to the Trash.")
+            s.append("Files go to Recently Deleted in the Files app.")
             #endif
         }
         return s.joined(separator: " ")
@@ -399,15 +439,22 @@ final class AppModel {
             message = "Nothing was removed: the app could not make sure that the same video is still in the other place." + (cloud ? " It compares the two videos themselves; one that is only in iCloud cannot be read here." : "")
             photosChanged = true; loadPhotos(); return
         }
-        let gone = await Library.remove([place], keep: keepOld)
+        let who = teller([place])
+        let took = await Library.removeTelling([place], keep: keepOld), gone = took.map(\.place)
         guard !gone.isEmpty else { message = "Nothing was removed."; return }
         count(Totals(bytes: bytes, videos: 1))
-        forget(gone); refreshKept()
+        noteGone(took, who); forget(gone); refreshKept()
+        history = History.removed(history, gone, day: Date()); Library.keep(history: history)
+    }
+    /// 0.7, "Back to the new videos" at the question about the old ones: the card shows the new videos with their buttons again.
+    func lookAgain(_ run: [Job]) {
+        let ids = Set(run.map(\.id))
+        jobs = jobs.map { j in var j = j; if ids.contains(j.id), j.asked == 1 { j.asked = 0 }; return j }
     }
     /// The video whose second copy is being checked and removed right now: its button says so.
     private(set) var twinBusy: String?
     /// Removed videos leave the lists at once, and no card offers them again.
-    private func forget(_ gone: [Place]) {
+    func forget(_ gone: [Place]) {
         for i in jobs.indices {
             let mine = jobs[i].clips.map(\.place).filter { gone.contains($0) && jobs[i].oldGone?.contains($0) != true }
             if !mine.isEmpty { jobs[i].oldGone = (jobs[i].oldGone ?? []) + mine }
@@ -424,11 +471,12 @@ final class AppModel {
     private(set) var keptOld: [KeptOld] = []
     var keptBytes: Int64 { keptOld.reduce(0) { $0 + $1.bytes } }
     /// Also sends to the Trash what was kept for 30 days: at the start, when the app comes to the front, and when the page opens.
-    func refreshKept() { keptOld = Library.sweepKept() }
+    func refreshKept() { let was = keptOld; keptOld = Library.sweepKept(); noteKeptGone(was) }
     /// Back to its folder. Says where it is when that was not possible, or why it failed; nil = it is back where it was.
     func putBack(_ k: KeptOld) -> String? {
         do {
-            let u = try Library.putBack(k); refreshKept(); macRead = .distantPast; lookThroughMac()
+            let u = try Library.putBack(k); putBackIDs.insert(k.id); refreshKept(); macRead = .distantPast; lookThroughMac()
+            if !k.from.isEmpty { history = History.back(history, [.file(bookmark: Data(), path: k.from)]); Library.keep(history: history) }
             let was = URL(fileURLWithPath: k.from).deletingLastPathComponent().path
             return k.from.isEmpty || u.deletingLastPathComponent().path != was ? "Its old folder could not be used. “\(u.lastPathComponent)” is now in the folder \(u.deletingLastPathComponent().lastPathComponent)." : nil
         } catch { return "“\(k.name)” could not be put back. \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)" }
@@ -653,6 +701,7 @@ final class AppModel {
     }
     /// A disk was connected or taken away. Only then are missing folders tried again: asking for a sleeping network disk could hold up the app.
     func disksChanged() {
+        settleSecond(); if case .history = sheet { lookAtHistory() }
         guard !macFolders.isEmpty else { return }
         let before = macFolders.map { $0.url != nil }; openMacFolders()
         if before != macFolders.map({ $0.url != nil }) { macTask?.cancel(); macLoading = false; macRead = .distantPast; macFirst = true; lookThroughMac() }
@@ -890,20 +939,28 @@ final class AppModel {
     }
     private func name(_ base: String, _ c: SizeChoice) -> String { "\(base) \(c.word)" }
     /// A new name and tags for a video in the queue: for every size of it that is not saved yet.
-    func rename(_ id: UUID, _ base: String, tags: [String]) {
-        let done = Queue.saved(jobs, id, saving: saving)
-        let r = Queue.rename(jobs, id, to: base, tags: tags, saving: saving) { $0.word }
-        jobs = r.jobs
-        // Finished and being written to its place in this very moment: too late for now.
-        if r.late > done.count { late = "One size is being saved just now, under the old name. Give the name once more when it is done." }
-        guard !done.isEmpty else { return }
+    func rename(_ id: UUID, _ base: String, tags: [String]) { rename([(id, base, tags)]) }
+    /// 0.7: several videos at once (one name for a whole run). `tags` nil = each video keeps its tags.
+    /// The saved ones are renamed together, so Photos asks once for all of them.
+    func rename(_ all: [(id: UUID, base: String, tags: [String]?)]) {
+        var todo: [(ids: [UUID], base: String, tags: [String]?)] = [], tooLate = false
+        for x in all {
+            let done = Queue.saved(jobs, x.id, saving: saving)
+            let group = Queue.groups(jobs).first { $0.contains { $0.id == x.id } } ?? []
+            let r = Queue.rename(jobs, x.id, to: x.base, tags: x.tags ?? (group.isEmpty ? [] : Queue.leader(group).tags), saving: saving) { $0.word }
+            jobs = r.jobs
+            // Finished and being written to its place in this very moment: too late for now.
+            if r.late > done.count { tooLate = true }
+            if !done.isEmpty { todo.append((done.map(\.id), x.base, x.tags)); for j in done where lastKnown[j.id] == nil { lastKnown[j.id] = j } }
+        }
+        if tooLate { late = "One size is being saved just now, under the old name. Give the name once more when it is done." }
+        guard !todo.isEmpty else { return }
         // One after the other: a second name given quickly must find what the first one left, not save the same video twice.
-        let ids = done.map(\.id), before = renameTask
-        for j in done where lastKnown[j.id] == nil { lastKnown[j.id] = j }
+        let before = renameTask
         renames += 1; renaming = true
         renameTask = Task { [weak self] in
             await before?.value
-            await self?.renameSaved(ids, base, tags)
+            await self?.renameSaved(todo)
             guard let self else { return }
             self.renames -= 1; self.renaming = self.renames > 0
             if self.renames == 0 { self.lastKnown = [:] }
@@ -927,22 +984,24 @@ final class AppModel {
         if gone.count < left.count { await say(left.count - gone.count == 1 ? "A copy with the old name is still in Photos, from the last time a name was given." : "\(left.count - gone.count) copies with the old name are still in Photos, from the last time a name was given.") }
     }
     /// A message for the user; with a page open it waits until the page is gone (the system refuses an alert under a page).
-    private func say(_ text: String) async {
+    func say(_ text: String) async {
         if sheet != nil { late = [late, text].compactMap { $0 }.joined(separator: " "); return }
         try? await Task.sleep(for: .milliseconds(700))
         if sheet != nil { late = [late, text].compactMap { $0 }.joined(separator: " ") } else { message = [message, text].compactMap { $0 }.joined(separator: " ") }
     }
     #if os(macOS)
-    /// Mac: the keyword on a new video in Photos. On its own, so a question of the system never holds up the queue.
-    private func keyword(_ job: UUID?, _ place: Place?) {
+    /// Mac: the keyword on a new video in Photos, and (0.7) its name as the title and its tags as keywords.
+    /// On its own, so a question of the system never holds up the queue. `dropped`: tags that were taken off.
+    private func keyword(_ job: UUID?, _ place: Place?, dropped: [String] = []) {
         guard !AppModel.isDemo, case .photos(let id)? = place else { return }
         // Written down first: if the app is closed before Photos answered, it is asked again at the next start.
-        PhotosKeyword.owe(id)
+        let j = job.flatMap { id in jobs.first { $0.id == id } ?? lastKnown[id] }
+        PhotosKeyword.owe(id, title: j?.name, tags: j?.tags ?? [], dropped: dropped)
         // One after the other: each asks Photos on the main thread, and a Photos that does not answer is not asked again in this run.
         let before = keywordTask
         keywordTask = Task { [weak self] in
             await before?.value
-            if await PhotosKeyword.give(id) {
+            if await PhotosKeyword.give(id, dropped: dropped) {
                 guard let self else { return }
                 for j in self.jobs where j.made == place && j.note == "Saved, without the keyword" { self.set(j.id) { $0.note = "" } }
                 return
@@ -962,27 +1021,35 @@ final class AppModel {
     /// Saved videos are being renamed: their card waits.
     var renaming = false
     /// A new name after the run: the saved video itself is renamed, each size of it.
-    private func renameSaved(_ ids: [UUID], _ base: String, _ tags: [String]) async {
+    private func renameSaved(_ todo: [(ids: [UUID], base: String, tags: [String]?)]) async {
         var notes: [String] = [], spare: [Place] = []
-        for id in ids {
+        for (ids, base, wanted) in todo { for id in ids {
             // As it is now, not as it was when the name was typed.
             // The card may be closed meanwhile: the name is still given, from what was last known of the video.
             guard var j = jobs.first(where: { $0.id == id }) ?? lastKnown[id], j.state == .done, let made = j.made else { continue }
-            let new = name(base, j.choice)
+            let new = name(base, j.choice), tags = wanted ?? j.tags
             guard new != j.name || tags != j.tags else { continue }
             let dropped = j.tags.filter { t in !tags.contains { $0.caseInsensitiveCompare(t) == .orderedSame } }
             do {
                 let r = try await Library.rename(made, base: base, word: j.choice.word, nameChanged: new != j.name, tags: tags, dropped: dropped, tagsChanged: tags != j.tags)
                 set(id) { $0.name = r.name ?? new; $0.tags = tags; $0.made = r.place; if r.spare != nil, $0.note == "Saved, without the keyword" { $0.note = "" } }
                 noteMoved(made, to: r.place)
-                j.name = r.name ?? new; j.tags = tags; j.made = r.place; lastKnown[id] = j
+                j.name = r.name ?? new; j.tags = tags; j.made = r.place
+                // 0.7: its second copy gets the name too, or waits under the new name.
+                // (Its second copy may have been finished while the video was renamed: read once more.)
+                if let now = jobs.first(where: { $0.id == id }) { j.second = now.second }
+                // (After the card was closed the copy is written down only in the history.)
+                else if let s = history.lazy.flatMap(\.videos).first(where: { $0.id == id })?.second { j.second = s }
+                await moveSecond(&j, from: made, notes: &notes)
+                lastKnown[id] = j; notePast(j)
                 if let s = r.spare { spare.append(s); if case .photos(let old) = s { spareOwed.append(old) } }
                 if !r.note.isEmpty, !notes.contains(r.note) { notes.append(r.note) }
                 #if os(macOS)
-                if r.spare != nil { keyword(id, r.place) }
+                // 0.7: the title and the keywords in Photos follow the name and the tags.
+                keyword(id, r.place, dropped: r.spare == nil ? dropped : [])
                 #endif
             } catch { notes.append("\(j.name) keeps its name: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)") }
-        }
+        } }
         // The first copies in Photos go, all in one question of Photos. A no leaves both, and the app says so.
         if !spare.isEmpty {
             let gone = await Library.remove(spare)
@@ -1153,7 +1220,7 @@ final class AppModel {
     func systemPause() { if !paused { pausedBySystem = true; pause() } }
     func cameToFront() {
         breaks = 0; checkMade(); if trips.prefix(30).contains(where: { tripNames[$0.id] == nil }) { nameTrips() }
-        checkPower(); refreshKept()
+        checkPower(); refreshKept(); settleLater(); settleSecond(); if case .history = sheet { lookAtHistory() }
         if pausedBySystem { resume() } else { go() }
     }
     func resume() {
@@ -1176,7 +1243,7 @@ final class AppModel {
     }
     func remove(_ j: Job) { if j.state == .waiting { jobs.removeAll { $0.id == j.id } } }
     func move(_ id: UUID, onto t: UUID) { jobs = Queue.move(jobs, id, onto: t) }
-    private func set(_ id: UUID, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == id }) { f(&jobs[i]) } }
+    func set(_ id: UUID, _ f: (inout Job) -> Void) { if let i = jobs.firstIndex(where: { $0.id == id }) { f(&jobs[i]) } }
 
     // MARK: Low battery (0.6)
 
@@ -1309,6 +1376,8 @@ final class AppModel {
             set(j.id) { $0.state = .done; $0.newBytes = bytes; $0.made = made; $0.note = note; $0.kept = kept }
             Library.saving(j.id, nil); breaks = 0
             noteMade(jobs.first { $0.id == j.id } ?? j, made)
+            // 0.7: written into the history, and its second copy is made when a folder or disk for it is chosen.
+            if let now = jobs.first(where: { $0.id == j.id }) { notePast(now); owe(now, made) }
             #if os(macOS)
             keyword(j.id, made)
             #endif
@@ -1324,7 +1393,9 @@ final class AppModel {
     private func told() {
         #if os(iOS)
         let run = running
-        BackgroundRun.shared.tell(name: run.first?.name ?? "", running: run.count, waiting: waiting.count, done: jobs.filter { $0.state == .done }.count, all: jobs.count,
+        // (A run that waits a week for its question is not part of what is being made.)
+        let live = jobs.filter { $0.askAt == nil }
+        BackgroundRun.shared.tell(name: run.first?.name ?? "", running: run.count, waiting: waiting.count, done: live.filter { $0.state == .done }.count, all: live.count,
                                   part: run.reduce(0.0) { $0 + (fetchings[$1.id].map { $0 * 0.3 } ?? (0.3 + (parts[$1.id] ?? 0) * 0.7)) }, left: timeLeft.map(Words.left))
         #endif
     }
@@ -1335,11 +1406,15 @@ final class AppModel {
 
     // MARK: After a run
 
-    var asked: [Job] { Queue.runToAsk(jobs) }
+    /// 0.7: a run whose question waits a week is left out until its day (`clock` lets the card come back when the day is there).
+    var asked: [Job] { _ = clock; return Queue.runToAsk(jobs, now: Date()) }
     var stage: Int { asked.map(\.asked).min() ?? 0 }
     func answered(_ run: [Job], _ n: Int) {
         let ids = Set(run.map(\.id))
         if n >= 2 {
+            for r in Set(run.filter { $0.askAt != nil }.map(\.run)) { Notice.forget("later-" + r.uuidString) }
+            for r in Set(run.map(\.run)) { tickOff[r] = nil; tickSaid[r] = nil }
+            keepTicks()
             // A size of the same old video that is still here (tried again) takes this card's weight along.
             for j in run where j.test != true {
                 let carry = (j.state == .done ? j.newBytes : 0) + (j.siblings ?? 0)
@@ -1368,8 +1443,11 @@ final class AppModel {
         }) else {
             message = "A new video is not where it was saved, so nothing was removed."; return
         }
-        let gone = await Library.remove(places, keep: keepOld)
+        let who = teller(places)
+        let took = await Library.removeTelling(places, keep: keepOld), gone = took.map(\.place)
         if gone.isEmpty { message = "Nothing was removed."; return }
+        noteGone(took, who)
+        history = History.removed(history, gone, day: Date()); Library.keep(history: history)
         let old = gone.reduce(Int64(0)) { $0 + (weights[$1] ?? 0) }
         let new = run.filter { j in j.clips.contains { gone.contains($0.place) } }.reduce(Int64(0)) { $0 + $1.newBytes + ($1.siblings ?? 0) }
         count(Totals(bytes: max(0, old - new), videos: gone.count))
@@ -1387,7 +1465,7 @@ final class AppModel {
         if let d = UserDefaults.standard.string(forKey: "device") { return d }
         let d = UUID().uuidString; UserDefaults.standard.set(d, forKey: "device"); return d
     }
-    private func count(_ t: Totals) {
+    func count(_ t: Totals) {
         var mine = (UserDefaults.standard.data(forKey: "mine")).flatMap { try? JSONDecoder().decode(Totals.self, from: $0) } ?? Totals()
         mine = Totals.sum([mine, t])
         let d = try? JSONEncoder().encode(mine)

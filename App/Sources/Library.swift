@@ -41,9 +41,12 @@ struct KeptOld: Codable, Identifiable, Equatable { var id: UUID; var name: Strin
 struct Made: Codable, Equatable { var old: [String]; var new: Place; var word: String; var oldBytes: [Int64]? = nil; var newBytes: Int64? = nil; var whole: Bool? = nil }
 
 enum LibraryError: LocalizedError {
-    case gone, cloud(String), folder, locked(String)
+    case gone, cloud(String), folder, locked(String), away(String), noRoom(String), unsure
     var errorDescription: String? {
         switch self {
+        case .away(let f): "“\(f)” is not there now."
+        case .unsure: "The new video cannot be reached now."
+        case .noRoom(let f): "There is not enough room on “\(f)”."
         case .locked(let f): "the app may no longer change the folder \(f) (another folder for new files was chosen since). Give the name in Finder, or choose \(f) again in Settings"
         case .gone: "The video is not there any more."
         case .folder: "The folder for new files is not there. Choose one in Settings."
@@ -436,7 +439,7 @@ enum Library {
         for d in [t, t.appendingPathComponent("TemporaryItems", isDirectory: true)] {
             for n in (try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? [] {
                 let stem = (n as NSString).deletingPathExtension
-                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
+                if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
             }
         }
     }
@@ -596,21 +599,24 @@ enum Library {
 
     /// Photos asks once for all of them; files go to the Trash. Says which are really gone.
     /// `keep` (Mac): a file is kept 30 days in the app instead, where that is a move on the same disk; else the Trash, as before.
-    static func remove(_ places: [Place], keep: Bool = false) async -> [Place] {
+    static func remove(_ places: [Place], keep: Bool = false) async -> [Place] { await removeTelling(places, keep: keep).map(\.place) }
+    /// 0.7: also says where each one went, for the list of removed old videos.
+    struct Removal { let place: Place; let how: Gone.How; var kept = false }
+    static func removeTelling(_ places: [Place], keep: Bool = false) async -> [Removal] {
         let ids = places.compactMap { if case .photos(let id) = $0 { id } else { nil } }
         if !ids.isEmpty {
             try? await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.deleteAssets(PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)) }
         }
         // A file counts as removed only when the Trash really took it (a drive that is not connected did not).
-        var gone = places.filter { if case .photos = $0 { !exists($0) } else { false } }
+        var gone = places.filter { if case .photos = $0 { !exists($0) } else { false } }.map { Removal(place: $0, how: .photos) }
         for case .file(let b, let path) in places {
             let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
             // Already removed before (a bookmark follows its file into the Trash and into the 30-day folder): not once more.
             if inTrash(u) { continue }
             #if os(macOS)
-            if keep, hold(u) != nil { gone.append(.file(bookmark: b, path: path)); continue }
+            if keep, hold(u) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash, kept: true)); continue }
             #endif
-            if (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil { gone.append(.file(bookmark: b, path: path)) }
+            if (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash)) }
         }
         return gone
     }

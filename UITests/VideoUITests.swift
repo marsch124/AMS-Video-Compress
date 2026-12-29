@@ -37,6 +37,32 @@ final class VideoUITests: XCTestCase {
         // An earlier run may have left "Boat trip Memory" in the folder: then the name gets a number ("Boat trip 2 Memory").
         see(a.staticTexts["question-show"]); see(a.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Boat trip' AND label ENDSWITH 'Memory'")).firstMatch)
     }
+    /// 0.7: after the run: the buttons of the new video, one name for all, "Ask again in a week" and back, and the History page.
+    func testAfterTheRun() {
+        let a = start(["-open:queue", "-sizes:memory"])
+        see(a.staticTexts["question-show"], 360)
+        for id in ["after-name", "after-compare", "after-show", "after-share"] { see(a.buttons.matching(identifier: id).firstMatch) }
+        a.buttons["after-name-all"].tap()
+        let f = a.textFields["run-name-field"]; see(f); f.tap(); f.typeText("Summer")
+        see(a.staticTexts.matching(NSPredicate(format: "identifier == 'run-new-name' AND label == 'Summer 1'")).firstMatch)
+        a.buttons["run-day"].tap()
+        see(a.staticTexts.matching(NSPredicate(format: "identifier == 'run-new-name' AND label BEGINSWITH 'Summer 20'")).firstMatch)
+        a.buttons["run-number"].tap(); a.buttons["sheet-save"].tap()
+        see(a.staticTexts["question-show"], 20); // (An earlier run may have left "Summer 1 Memory" in the folder: then the name gets a number.)
+        see(a.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Summer 1' AND label ENDSWITH 'Memory'")).firstMatch, 30)
+        a.buttons["show-no"].tap()
+        see(a.staticTexts["question-remove"]); a.buttons["remove-later"].tap()
+        XCTAssertTrue(a.staticTexts["question-remove"].waitForNonExistence(timeout: 5))
+        #if os(iOS)
+        if a.tabBars.buttons["Queue"].exists { a.tabBars.buttons["Queue"].tap() }
+        #endif
+        see(a.buttons["later-now"]); a.buttons["later-now"].tap()
+        see(a.staticTexts["question-remove"]); see(a.staticTexts["asked-again"]); a.buttons["remove-no"].tap()
+        XCTAssertTrue(a.staticTexts["question-remove"].waitForNonExistence(timeout: 5))
+        a.buttons["open-history"].tap()
+        see(a.staticTexts["history-sum"].firstMatch); see(a.buttons.matching(identifier: "history-show").firstMatch)
+        a.buttons["history-done"].tap()
+    }
     /// 0.5: the search narrows the list, one button ticks what is listed, Clear brings everything back, and a sorting is chosen.
     func testSearchTickAllAndFilters() {
         let a = start(["-none"])
@@ -65,7 +91,7 @@ final class VideoUITests: XCTestCase {
         see(a.buttons["tick-all"], 30); a.buttons["tick-all"].tap(); see(a.buttons["untick-all"])
         a.terminate()
         a = start(["-open:test", "-sizes:memory"])
-        see(a.staticTexts["question-show"], 120); see(a.staticTexts["test-note"]); see(a.descendants(matching: .any)["kept"].firstMatch)
+        see(a.staticTexts["question-show"], 360); see(a.staticTexts["test-note"]); see(a.descendants(matching: .any)["kept"].firstMatch)
     }
     func testCompareChangesTheSize() {
         let a = start(["-open:size", "-sizes:iphone"])

@@ -370,4 +370,67 @@ final class RulesTests: XCTestCase {
             XCTAssertEqual(Queue.spentCopies([shared(true)], left: []), []); XCTAssertEqual(Queue.spentCopies([shared(false)], left: []).count, 1)
         }
     }
+
+    // MARK: 0.7, after the run
+
+    func testNamePattern() {
+        let cal = Calendar(identifier: .gregorian)
+        func day(_ d: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 8, day: d, hour: 12))! }
+        XCTAssertEqual(NamePattern.names("Boat", days: [day(1), day(2), nil], then: .number), ["Boat 1", "Boat 2", "Boat 3"])
+        // Ten or more: the numbers have two places, so the names sort.
+        XCTAssertEqual(NamePattern.names("Boat", days: Array(repeating: nil, count: 10), then: .number).first, "Boat 01")
+        // Two of one day never get the same name; a video without a date gets the name alone.
+        XCTAssertEqual(NamePattern.names(" Boat ", days: [day(12), day(12), day(13), nil, nil], then: .day, calendar: cal), ["Boat 2026-08-12", "Boat 2026-08-12 2", "Boat 2026-08-13", "Boat", "Boat 2"])
+        XCTAssertEqual(NamePattern.names("  ", days: [nil], then: .number), ["Video 1"])
+    }
+    func testHistoryNotesAVideoOnceAndCountsEachOldOnce() {
+        let run = UUID(), old = Place.file(bookmark: Data(), path: "/v/lake.mov"), day = Date(timeIntervalSince1970: 1_800_000_000)
+        func job(_ c: SizeChoice, _ new: Int64, _ path: String) -> Job {
+            var j = Job(run: run, clips: [Clip(id: "a", place: old)], name: "Lake \(c.rawValue)", tags: [], choice: c, limitMB: 500, oldBytes: 900, planBytes: new)
+            j.state = .done; j.newBytes = new; j.made = .file(bookmark: Data(), path: path); return j
+        }
+        var a = job(.iphone, 100, "/n/Lake iPhone.mov"), failed = job(.memory, 40, "/n/x.mov"); failed.state = .failed
+        var h = History.note([], a, day: day)
+        h = History.note(h, failed, day: day)   // not made: not written down
+        h = History.note(h, job(.memory, 40, "/n/Lake Memory.mov"), day: day)
+        XCTAssertEqual(h.count, 1); XCTAssertEqual(h[0].videos.count, 2)
+        // Two sizes of one old video: the old one is weighed once.
+        XCTAssertEqual(h[0].oldBytes, 900); XCTAssertEqual(h[0].newBytes, 140); XCTAssertEqual(h[0].olds, 1)
+        // A new name: the same line is brought up to date, and what was known of it stays.
+        h = History.removed(h, [old], day: day)
+        a.name = "Sea iPhone"; a.second = "/disk/Sea iPhone.mov"
+        h = History.note(h, a, day: day.addingTimeInterval(99))
+        XCTAssertEqual(h[0].videos.count, 2); XCTAssertEqual(h[0].videos[0].name, "Sea iPhone"); XCTAssertEqual(h[0].videos[0].oldRemoved, day); XCTAssertEqual(h[0].videos[0].second, "/disk/Sea iPhone.mov")
+        // A size that was tried again went into a run of its own, and still stands with the run it came from.
+        var again = job(.send, 9, "/n/Lake Send.mov"); again.origin = run; again.run = UUID()
+        XCTAssertEqual(History.note(h, again, day: day).count, 1)
+        // Put back: the old one counts as kept again.
+        XCTAssertNil(History.back(h, [old])[0].videos[0].oldRemoved)
+    }
+    func testAskAgainInAWeek() {
+        let run = UUID(), now = Date(timeIntervalSince1970: 1_800_000_000), week = now.addingTimeInterval(7 * 86_400)
+        var j = Job(run: run, clips: [Clip(id: "a", place: .photos(id: "a"))], name: "A iPhone", tags: [], choice: .iphone, limitMB: 500, oldBytes: 900, planBytes: 100)
+        // A video that is still waiting cannot be put off.
+        XCTAssertNil(Queue.later([j], run: run, until: week)[0].askAt)
+        j.state = .done; j.made = .photos(id: "b")
+        let parked = Queue.later([j], run: run, until: week)
+        XCTAssertEqual(parked[0].asked, 1)
+        XCTAssertTrue(Queue.runToAsk(parked, now: now).isEmpty); XCTAssertEqual(Queue.parked(parked, now: now).count, 1)
+        // On its day the question comes back, and the run no longer waits.
+        XCTAssertEqual(Queue.runToAsk(parked, now: week).count, 1); XCTAssertTrue(Queue.parked(parked, now: week).isEmpty)
+        // Tried again: the new try does not wait for a week.
+        var bad = parked[0]; bad.state = .failed
+        XCTAssertNil(Queue.retry([bad], run: UUID()).last?.askAt)
+    }
+    func testWhereARemovedVideoIs() {
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let p = Gone(name: "Lake", from: "Photos", bytes: 900, day: day, how: .photos), t = Gone(name: "Sea", from: "Films", bytes: 500, day: day, how: .trash)
+        XCTAssertEqual(After.line(p, now: day), "In Recently Deleted for 30 more days")
+        XCTAssertEqual(After.line(p, now: day.addingTimeInterval(29 * 86_400 + 5)), "In Recently Deleted for 1 more day")
+        XCTAssertFalse(After.inPhotos(p, now: day.addingTimeInterval(30 * 86_400 + 5)))
+        XCTAssertEqual(After.line(t, now: day.addingTimeInterval(99 * 86_400)), "In the Trash, until it is emptied")
+        // Newest first; what Photos let go two months ago leaves the list.
+        let l = After.trim([p, Gone(name: "New", from: "Photos", bytes: 1, day: day.addingTimeInterval(80 * 86_400), how: .photos), t], now: day.addingTimeInterval(95 * 86_400))
+        XCTAssertEqual(l.map(\.name), ["New", "Sea"])
+    }
 }

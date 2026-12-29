@@ -1,0 +1,9 @@
+After the run: your 11 picks.
+1. Make two or three videos smaller. Under each finished one: Name, Compare, Show in Finder (or Show in Photos), Share.
+2. Compare: old and new play side by side. Try Slide and the zoom.
+3. On the card after the run: "Name all" gives one name with a number or the day.
+4. At "Remove the old videos?": "Ask again in a week". The run then waits in the queue under "Old videos to decide"; "Ask now" brings it back.
+5. History: the button beside the cog. Every run, with what it weighed before and after.
+6. Settings > After the run > Second copy: choose a folder or disk. Each new video is copied there too.
+7. Settings > After the run > Removed old videos: where each one is now and how to get it back.
+8. Photos: a new video saved there has its name as title and its tags as keywords.
