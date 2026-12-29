@@ -212,7 +212,8 @@ struct RootView: View {
         case "join": app.sheet = .join
         case "look": if let f = app.focus { app.cursor = f; app.sheet = .look(f) }
         case "keys": app.sheet = .keys
-        case "check": app.sheet = .check
+        // 0.9, `-run` with it: the check starts by itself and prints one line for each step ("CHECK …"), for a run off the screen.
+        case "check": app.sheet = .check; if LaunchArg.has("-run") { SelfCheck.shared.run(app, loud: true) }
         case "diary": Library.seedTroubles(); app.sheet = .diary
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings

@@ -115,6 +115,17 @@ final class VideoUITests: XCTestCase {
         a = start(["-open:test", "-sizes:memory"])
         see(a.staticTexts["question-show"], 360); see(a.staticTexts["test-note"]); see(a.descendants(matching: .any)["kept"].firstMatch)
     }
+    /// 0.9: "Check this iPhone" takes its invented video through the whole path and says that every step passed.
+    func testCheckThisDevice() {
+        let a = start(["-none"])
+        see(a.buttons["open-settings"], 30); a.buttons["open-settings"].tap()
+        see(a.buttons["settings-check"]); a.buttons["settings-check"].tap()
+        see(a.buttons["check-run"]); a.buttons["check-run"].tap()
+        let sum = a.staticTexts["check-summary"]; see(sum, 180)
+        XCTAssertTrue(sum.label.hasPrefix("All "), sum.label); XCTAssertTrue(sum.label.contains("passed"), sum.label)
+        see(a.buttons["check-copy"]); a.buttons["check-done"].tap()
+        XCTAssertTrue(sum.waitForNonExistence(timeout: 5))
+    }
     func testCompareChangesTheSize() {
         let a = start(["-open:size", "-sizes:iphone"])
         see(a.buttons["tool-compare"]); a.buttons["tool-compare"].tap()
