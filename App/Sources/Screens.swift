@@ -418,7 +418,7 @@ struct SizesPane: View {
     private func tool(_ w: String, _ s: String, _ c: Color, id: String? = nil, key: String? = nil, _ go: @escaping () -> Void) -> some View { Button(action: go) { SymbolLabel(w, s) }.buttonStyle(Pill(colour: c, soft: true)).help("", key: key ?? "").accessibilityIdentifier(id ?? "tool-\(w.lowercased())") }
 }
 
-/// One look for everything that is chosen in the size column: a tile in its colour, the name in the serif, a tick.
+/// One look for everything that is chosen in the size column: a tile in its colour, the name in bold, a tick.
 /// Chosen, the card takes a wash and a line of its colour and stands forward; the others stay quiet.
 struct ChoiceCard<Face: View, Side: View>: View {
     let colour: Color; let symbol: String; let on: Bool; let id: String

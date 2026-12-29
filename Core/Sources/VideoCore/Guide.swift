@@ -27,6 +27,10 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.8.1", date: "29 Dec 2026", new: [], changed: [
+            "The type: every heading and every big figure is now in Apple’s own system type, San Francisco, the same as all the other words — as Apple recommends for the screens of an app. What is read first stands out by its size and its weight. Before, in 0.8, headings and big figures stood in a serif type (Apple’s New York).",
+            "Nothing else changed: the colours, the buttons, the marks and every page are as in 0.8.",
+        ], fixed: []),
         Entry(version: "0.8", date: "29 Dec 2026", new: [
             "Edits and Mac: your 9 picks of 28 Dec and your 3 of 29 Dec, in a new look.",
             "A new look, on every page: calm paper in a light blue-grey by day and a deep ink blue by night, one blue that leads, and one amber for the single thing to look at first. Headings and the big figures stand in a serif type (New York); everything else stays in the system type. Each size keeps its own colour, as a small tile; full colour is kept for what is chosen and for the main button of a page.",

@@ -7,7 +7,7 @@ import AppKit
 #endif
 
 // The look of 0.8, "ink and paper": calm surfaces with a faint blue in them, one deep blue that leads, and one warm amber
-// for the single most important thing on a screen. Headings and big figures are set in Apple's serif (New York),
+// for the single most important thing on a screen. Headings and big figures are set in Apple's system type, larger and bolder (0.8 had Apple's serif; 0.8.1 took it out),
 // everything else in San Francisco. Each size keeps its own colour as a small tile; full colour is for what is chosen
 // and for the main button. Red is for faults only. No teal, no pink.
 extension Color {
@@ -52,11 +52,12 @@ enum Look {
     static func turned(_ quarters: Int) -> Image.Orientation { [.up, .right, .down, .left][Edits.turns(quarters)] }
     /// A colour as a wash behind words.
     static func wash(_ c: Color, _ s: ColorScheme) -> Color { c.opacity(s == .dark ? 0.26 : 0.11) }
-    // Type: the serif for what is read first, in three steps.
-    static let display = Font.system(.title, design: .serif).weight(.bold)
-    static let heading = Font.system(.title2, design: .serif).weight(.bold)
-    static let title = Font.system(.title3, design: .serif).weight(.semibold)
-    static let section = Font.system(.headline, design: .serif)
+    // Type (0.8.1, his word of 29 Dec 2026: "use the Apple UI recommendations"): Apple's system type everywhere, in
+    // Apple's own text styles. What is read first stands out by size and weight, not by another typeface.
+    static let display = Font.title.weight(.bold)
+    static let heading = Font.title2.weight(.bold)
+    static let title = Font.title3.weight(.semibold)
+    static let section = Font.headline
     /// The words in a small button: never smaller than the Mac's own small text beside a symbol.
     static var small: Font {
         #if os(macOS)
@@ -191,7 +192,7 @@ struct Scroll<C: View>: View {
         #endif
     }
 }
-/// The heading of a part: its symbol and its words in the part's colour, in the serif.
+/// The heading of a part: its symbol and its words in the part's colour.
 struct Heading: View {
     var word: String; var symbol: String; var colour: Color
     @Environment(\.colorScheme) private var scheme
@@ -200,7 +201,7 @@ struct Heading: View {
             .foregroundStyle(Look.ink(colour, scheme)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.top, 2).accessibilityAddTraits(.isHeader)
     }
 }
-/// The card that stands forward: deep ink, the figure in the serif, its symbol on the amber tile.
+/// The card that stands forward: deep ink, the figure large and bold, its symbol on the amber tile.
 struct Hero: View {
     var symbol: String; var big: String; var small: String
     var body: some View {
@@ -232,7 +233,7 @@ struct Thumb: View {
             .task(id: id) { image = await Thumbs.get(place, id: id, side: side) }.accessibilityHidden(true)
     }
 }
-/// Nothing here yet: a symbol in a wash of its colour, one line in the serif, and what to do.
+/// Nothing here yet: a symbol in a wash of its colour, one bold line, and what to do.
 struct Empty: View {
     var symbol: String; var colour: Color; var title: String; var line: String?
     @Environment(\.colorScheme) private var scheme
@@ -293,7 +294,7 @@ struct SheetHead: View {
         }.padding(.bottom, 4)
     }
 }
-/// The head of a page that only shows: its name in the serif, and Done. Escape closes it.
+/// The head of a page that only shows: its name, and Done. Escape closes it.
 struct DoneHead<More: View>: View {
     var title: String; var id: String; var done: () -> Void
     @ViewBuilder var more: More
