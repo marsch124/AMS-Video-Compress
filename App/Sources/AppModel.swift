@@ -94,9 +94,18 @@ final class AppModel {
     private(set) var batteryAt = 0
     /// "Go on anyway" was pressed: the low battery is not asked about again until the charger was in.
     private var powerOverride = false
+    /// 0.9: the device is hot. Goes on by itself when it has cooled down.
+    private(set) var pausedByHeat = false
+    /// How hot it was when the queue stopped for it (2 hot, 3 very hot).
+    private(set) var heatAt = 0
+    /// "Go on anyway" was pressed: the heat is not asked about again until the device has cooled down.
+    private var heatOverride = false
+    /// 0.9: the new videos are being opened once more, before their old ones go.
+    private(set) var checkingNew = false
     /// The switches of the queue (0.6). Tests and pictures set them by launch words and keep nothing.
     var twoAtOnce = AppModel.setting("twoAtOnce", false, "-two") { didSet { AppModel.keep("twoAtOnce", twoAtOnce); go() } }
     var stopOnLowBattery = AppModel.setting("lowBattery", true, nil) { didSet { AppModel.keep("lowBattery", stopOnLowBattery); checkPower() } }
+    var pauseWhenHot = AppModel.setting("pauseHot", true, nil) { didSet { AppModel.keep("pauseHot", pauseWhenHot); checkPower() } }
     var noticeWhenDone = AppModel.setting("notice", true, nil) { didSet { AppModel.keep("notice", noticeWhenDone); if noticeWhenDone, !AppModel.isDemo { Notice.ask() } } }
     /// Mac: old files that are removed wait 30 days in the app before they go to the Trash.
     var keepOld = AppModel.setting("keepOld", true, "-keepold") { didSet { AppModel.keep("keepOld", keepOld) } }
@@ -188,7 +197,10 @@ final class AppModel {
         openMacFolders()   // before the queue: its files may lie in them
         #endif
         var found: [UUID] = []
-        if !AppModel.isDemo, let d = try? Data(contentsOf: jobsFile), let j = try? JSONDecoder().decode([Job].self, from: d) {
+        // 0.9: a queue that cannot be read is set aside, never written over, and its copy from the last start is used.
+        // (`-keepqueue` with `-demo`: tests that end the app in the middle read their own queue again, as the real app does.)
+        let note = AppModel.isDemo && !LaunchArg.has("-keepqueue") ? (value: nil, came: NoteFile.Came.none) : Library.open([Job].self, jobsFile, "the queue")
+        if let j = note.value {
             // Finished and asked: no need to keep it.
             jobs = Queue.afterRestart(j.map { x in
                 // Saved just before the app was closed: do not make it twice.
@@ -196,6 +208,11 @@ final class AppModel {
                 var x = x; x.state = .done; x.made = p; x.newBytes = Library.bytes(p); found.append(x.id); return x
             }).filter { !([.done, .failed, .skipped].contains($0.state) && $0.asked >= 2) }
             jobs = Queue.groups(jobs).flatMap { $0 }   // a queue of 0.1 may have its sizes apart
+            // The copy is from the last start: what was made since may wait in it once more. Nothing runs until the user has looked.
+            if note.came == .spare, Queue.next(jobs) != nil { paused = true; queueFromSpare = true }
+        }
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkPower() }
         }
         NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.readCloud() }
@@ -215,6 +232,23 @@ final class AppModel {
         cloud?.synchronize(); readCloud()
         readPhotoFacts(); checkMade(now: true)
         loadHistory(); AppModel.current = self
+        tellUnread()
+    }
+    /// The queue of this start is the copy from the last start (its note could not be read).
+    private var queueFromSpare = false
+    /// 0.9 (his pick 3): notes of the app could not be read. Said once, in plain words; the diary has a line for each.
+    func tellUnread() {
+        let l = Library.takeUnread()
+        guard !l.isEmpty else { return }
+        var s = l.map { n in
+            let cap = n.name.prefix(1).uppercased() + n.name.dropFirst()
+            return n.spare ? "\(cap) could not be read, so the app uses its copy from the last start. What happened since then may be missing there."
+                           : "\(cap) could not be read and there was no copy of it, so it starts empty."
+        }
+        if queueFromSpare, paused { s.append("The queue is paused: look through it, then press Go on.") }
+        s.append("None of your videos was touched. The unreadable \(l.count == 1 ? "note is" : "notes are") kept; Settings › What went wrong says more.")
+        let all = s.joined(separator: " ")
+        if sheet != nil { late = [late, all].compactMap { $0 }.joined(separator: "\n\n") } else { message = [message, all].compactMap { $0 }.joined(separator: "\n\n") }
     }
 
     // MARK: The list
@@ -604,7 +638,7 @@ final class AppModel {
         var l: [String: PhotoFact] = [:]
         for id in Set(codecs.keys).union(cameras.keys).union(oursRead.keys) where id.hasPrefix("photo:") { l[id] = PhotoFact(codec: codecs[id], fps: rates[id], camera: cameras[id], ours: oursRead[id]) }
         let file = photoFactsFile
-        Task.detached(priority: .utility) { try? JSONEncoder().encode(l).write(to: file, options: .atomic) }
+        Task.detached(priority: .utility) { do { try JSONEncoder().encode(l).write(to: file, options: .atomic) } catch { Library.notKept("what the app read of your Photos videos", error) } }
     }
     /// How far the app is with reading the format and camera of every Photos video; nil when it is not reading.
     private(set) var learning: (done: Int, of: Int)?
@@ -695,13 +729,17 @@ final class AppModel {
     private func openMacFolders() {
         for f in macFolders { f.url?.stopAccessingSecurityScopedResource() }
         if AppModel.isDemo { macFolders = (LaunchArg.value("-mac")?.split(separator: ";") ?? []).map { let u = URL(fileURLWithPath: String($0), isDirectory: true); return MacFolder(name: u.lastPathComponent, path: u.path, mark: Data(), url: AppModel.there(u) ? u : nil) }; return }
+        var renewed = false
         macFolders = ((UserDefaults.standard.data(forKey: "macFolders")).flatMap { try? JSONDecoder().decode([MacFolder].self, from: $0) } ?? []).map { f in
             var f = f, stale = false
             if let u = try? URL(resolvingBookmarkData: f.mark, options: [.withSecurityScope, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale), u.startAccessingSecurityScopedResource() {
                 if AppModel.there(u) { f.url = u } else { u.stopAccessingSecurityScopedResource() }
+                // 0.9: the Mac says this folder's permission is ageing: it is written anew while the folder still opens.
+                if f.url != nil, let d = Library.renewed(u, stale: stale, "“\(f.name)”") { f.mark = d; renewed = true }
             }
             return f
         }
+        if renewed { UserDefaults.standard.set(try? JSONEncoder().encode(macFolders), forKey: "macFolders") }
     }
     private static func there(_ u: URL) -> Bool { (try? u.checkResourceIsReachable()) == true }
     private func keepMacFolders(_ l: [MacFolder]) {
@@ -1268,8 +1306,10 @@ final class AppModel {
     func go() {
         // Waiting for the charger, and it is in by now (or the switch was turned off): go on at once, not at the next look.
         if pausedByPower, chargerIn() { resume(); return }
+        if pausedByHeat, cooled() { resume(); return }
         guard !paused, Queue.next(jobs) != nil else { return }
         if lowBattery() { holdForPower(); return }
+        if tooHot() { holdForHeat(); return }
         while live.count < lanes, let j = Queue.next(jobs) {
             if live.isEmpty { wake() }
             set(j.id) { $0.state = .running }
@@ -1298,9 +1338,9 @@ final class AppModel {
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
         // (Waiting for the charger: that notice gives the time back itself.)
-        if !pausedByPower { tellDone { [weak self] in if let self, self.live.isEmpty, !self.pausedByPower { BackgroundRun.shared.end(done: self.open == 0) } } }
+        if !pausedByPower, !pausedByHeat { tellDone { [weak self] in if let self, self.live.isEmpty, !self.pausedByPower, !self.pausedByHeat { BackgroundRun.shared.end(done: self.open == 0) } } }
         #else
-        if !pausedByPower { tellDone {} }
+        if !pausedByPower, !pausedByHeat { tellDone {} }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
         #endif
         loadPhotos()
@@ -1340,7 +1380,9 @@ final class AppModel {
     func resume() {
         // "Go on anyway" without the charger: the user's word counts until the charger was in.
         if pausedByPower, !chargerIn() { powerOverride = true }
-        paused = false; pausedBySystem = false; pausedByPower = false
+        // The same for the heat: the user's word counts until the device has cooled down.
+        if pausedByHeat, !cooled() { heatOverride = true }
+        paused = false; pausedBySystem = false; pausedByPower = false; pausedByHeat = false; queueFromSpare = false
         for h in handles.values { h.resume() }
         if !live.isEmpty { wake() }
         go()
@@ -1353,7 +1395,7 @@ final class AppModel {
         for id in ids where !saving.contains(id) { set(id) { $0.state = .skipped; $0.note = "Stopped" }; handles[id]?.stop(); openers[id]?.cancel() }
         // Stop also ends a pause, so the next one starts. Not while the queue waits for the charger,
         // and not while another video is paused beside it (two at once): that one stays paused.
-        if paused, !pausedByPower, handles.keys.allSatisfy(ids.contains) { paused = false; pausedBySystem = false; for h in handles.values { h.resume() } }
+        if paused, !pausedByPower, !pausedByHeat, handles.keys.allSatisfy(ids.contains) { paused = false; pausedBySystem = false; for h in handles.values { h.resume() } }
     }
     func remove(_ j: Job) { if j.state == .waiting { jobs.removeAll { $0.id == j.id } } }
     func move(_ id: UUID, onto t: UUID) { jobs = Queue.move(jobs, id, onto: t) }
@@ -1395,6 +1437,40 @@ final class AppModel {
         if p.plugged || p.level == nil || (live.isEmpty && Queue.next(jobs) == nil) { powerOverride = false }
         if pausedByPower { if chargerIn() { resume() } }
         else if !paused, !live.isEmpty || Queue.next(jobs) != nil, lowBattery() { holdForPower() }
+        // 0.9: and the heat, in the same looks (and at once when the device says its heat changed).
+        if live.isEmpty && Queue.next(jobs) == nil { heatOverride = false }
+        if pausedByHeat { if cooled() { resume() } }
+        else if !paused, !live.isEmpty || Queue.next(jobs) != nil, tooHot() { holdForHeat() }
+    }
+
+    // MARK: Pause when hot (0.9, his pick 4)
+
+    /// The device is hot, and the user has not said "go on anyway".
+    private func tooHot() -> Bool {
+        let h = Power.heat()
+        if !Trust.tooHot(h) { heatOverride = false }
+        guard pauseWhenHot, !heatOverride, Trust.tooHot(h) else { return false }
+        heatAt = h; return true
+    }
+    private func holdForHeat() {
+        guard !pausedByHeat else { return }
+        pausedByHeat = true; pause(); watchPower()
+        // While it waits, the device may sleep and the screen may go dark: that is how it cools down.
+        let word = Trust.heatWord(heatAt), device = Library.deviceWord
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = false
+        let rest: @MainActor @Sendable () -> Void = { [weak self] in if let self, self.pausedByHeat { BackgroundRun.shared.end(done: false) } }
+        if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting to cool down", "This \(device) is \(word). Open the app when it has cooled down and the queue goes on.", then: rest) } else { rest() }
+        #else
+        if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting to cool down", "This \(device) is \(word). The queue goes on by itself when it has cooled down.") }
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
+        #endif
+    }
+    /// Waiting for the heat ends when the device is back at "warm" or cooler, or the switch was turned off.
+    private func cooled() -> Bool {
+        let h = Power.heat()
+        if pausedByHeat, Trust.tooHot(h) { heatAt = h }
+        return !pauseWhenHot || !Trust.tooHot(h)
     }
     private func watchPower() {
         guard powerTask == nil else { return }
@@ -1403,7 +1479,7 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(20))
                 guard let self else { return }
                 self.checkPower()
-                if self.live.isEmpty, !self.pausedByPower { self.powerTask = nil; return }
+                if self.live.isEmpty, !self.pausedByPower, !self.pausedByHeat { self.powerTask = nil; return }
             }
         }
     }
@@ -1431,6 +1507,8 @@ final class AppModel {
             if AppModel.isDemo, let f = LaunchArg.value("-fail"), j.name.localizedCaseInsensitiveContains(f) { throw EngineError.broken("The video could not be read.") }
             if case .file? = j.clips.first?.place { _ = try Library.newFolder() }
             guard Library.hasRoom(for: j.planBytes) else { throw EngineError.broken("There is not enough free space.") }
+            // 0.9: and the disk the new video will land on, before a minute is spent on making it.
+            if let no = Library.landing(for: j, way: Library.SaveWay(beside: besideOld, tag: tagNew)) { throw EngineError.broken(no) }
             for c in j.clips {
                 let o = Task { try await Library.open(c.place) { p in Task { @MainActor in if self.handles[j.id] === h { self.fetchings[j.id] = p < 1 ? p : nil; self.told() } } } }
                 openers[j.id] = o
@@ -1517,8 +1595,8 @@ final class AppModel {
         #endif
     }
     private func saveJobs() {
-        guard let d = try? JSONEncoder().encode(jobs) else { return }
-        do { try d.write(to: jobsFile, options: .atomic) } catch { message = "The queue could not be kept: \(error.localizedDescription)" }
+        guard let d = try? JSONEncoder().encode(jobs) else { Library.say("The queue could not be written down"); return }
+        do { try d.write(to: jobsFile, options: .atomic) } catch { message = "The queue could not be kept: \(error.localizedDescription)"; Library.notKept("the queue", error) }
     }
 
     // MARK: After a run
@@ -1559,6 +1637,15 @@ final class AppModel {
             if case .file = m { return Library.bytes(m) == j.newBytes }; return true
         }) else {
             message = "A new video is not where it was saved, so nothing was removed."; return
+        }
+        // 0.9 (his pick 2): and each new video is opened once more, pictures from five places along it, before an old one goes.
+        checkingNew = true
+        var broken: Job?
+        for j in run where j.state == .done && broken == nil { if let m = j.made, await Library.opensNow(m) == false { broken = j } }
+        checkingNew = false
+        if let broken {
+            Library.say("Before removing old videos, the new video “\(broken.name)” could not be opened, so nothing was removed")
+            message = "The new video “\(broken.name)” could not be opened just now, so nothing was removed. Play it once. If it does not play, make it again from the old video."; return
         }
         let who = teller(places)
         let took = await Library.removeTelling(places, keep: keepOld), gone = took.map(\.place)

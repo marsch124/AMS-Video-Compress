@@ -211,7 +211,7 @@ struct RootView: View {
         case "look": if let f = app.focus { app.cursor = f; app.sheet = .look(f) }
         case "keys": app.sheet = .keys
         case "check": app.sheet = .check
-        case "diary": app.sheet = .diary
+        case "diary": Library.seedTroubles(); app.sheet = .diary
         case "limit": app.sheet = .limit
         case "settings": app.sheet = .settings
         case "filters": app.sheet = .filters

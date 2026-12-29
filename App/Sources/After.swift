@@ -16,16 +16,17 @@ extension Library {
 
     /// Written one after the other, off the main thread: a later note never lands before an earlier one.
     private static let pen = DispatchQueue(label: "com.schabbauer.AMSVideoCompress.notes", qos: .utility)
-    private static func write<T: Encodable & Sendable>(_ v: T, to f: URL) { pen.async { try? JSONEncoder().encode(v).write(to: f, options: .atomic) } }
-    private static func read<T: Decodable>(_ f: URL) -> [T] { (try? JSONDecoder().decode([T].self, from: Data(contentsOf: f))) ?? [] }
+    /// (0.9: a note that cannot be written says so in the diary; one that cannot be read is set aside and its copy from the last start is used.)
+    private static func write<T: Encodable & Sendable>(_ v: T, to f: URL, _ name: String) { pen.async { do { try JSONEncoder().encode(v).write(to: f, options: .atomic) } catch { notKept(name, error) } } }
+    private static func read<T: Decodable>(_ f: URL, _ name: String) -> [T] { open([T].self, f, name).value ?? [] }
     /// Tests and pictures keep their own notes.
     private static func note(_ n: String) -> URL { support.appendingPathComponent(LaunchArg.has("-demo") ? n + "-demo.json" : n + ".json") }
-    static func historyList() -> [Past] { read(note("history")) }
-    static func keep(history l: [Past]) { write(l, to: note("history")) }
-    static func goneList() -> [Gone] { After.trim(read(note("gone"))) }
-    static func keep(gone l: [Gone]) { write(l, to: note("gone")) }
+    static func historyList() -> [Past] { read(note("history"), "the History") }
+    static func keep(history l: [Past]) { write(l, to: note("history"), "the History") }
+    static func goneList() -> [Gone] { After.trim(read(note("gone"), "the list of removed old videos")) }
+    static func keep(gone l: [Gone]) { write(l, to: note("gone"), "the list of removed old videos") }
     /// (What waited two months without its video being reachable is let go.)
-    static func owedList() -> [SecondOwed] { read(note("second-owed")).filter { (o: SecondOwed) in Date().timeIntervalSince(o.day) < 60 * 86_400 } }
+    static func owedList() -> [SecondOwed] { read(note("second-owed"), "the list of second copies still to make").filter { (o: SecondOwed) in Date().timeIntervalSince(o.day) < 60 * 86_400 } }
     /// Is the video there? nil = it cannot be told now: Photos may not be asked for all videos, or the file's disk is not connected.
     static func there(_ p: Place) -> Bool? {
         if case .file(_, let path) = p, diskAway(path) { return nil }
@@ -35,9 +36,9 @@ extension Library {
         case .file: return false
         }
     }
-    static func keep(owed l: [SecondOwed]) { write(l, to: note("second-owed")) }
-    static func ticksList() -> [Ticks] { read(note("ticks")) }
-    static func keep(ticks l: [Ticks]) { write(l, to: note("ticks")) }
+    static func keep(owed l: [SecondOwed]) { write(l, to: note("second-owed"), "the list of second copies still to make") }
+    static func ticksList() -> [Ticks] { read(note("ticks"), "the ticks of the waiting questions") }
+    static func keep(ticks l: [Ticks]) { write(l, to: note("ticks"), "the ticks of the waiting questions") }
     /// A file on another disk (under /Volumes) whose disk is not connected now. Two looks, and away only when both say so:
     /// the disk's folder is not there, and the disk is not among the connected ones.
     static func diskAway(_ path: String) -> Bool {
@@ -64,6 +65,7 @@ extension Library {
         #else
         let u = try? URL(resolvingBookmarkData: d, bookmarkDataIsStale: &stale)
         #endif
+        if let u, let d = renewed(u, stale: stale, "the folder for second copies") { UserDefaults.standard.set(d, forKey: "secondFolder") }
         // (A folder chosen in 0.7 has no path noted yet: it is noted the first time the folder is seen.)
         if let u, UserDefaults.standard.string(forKey: "secondPath") != u.path { UserDefaults.standard.set(u.path, forKey: "secondPath") }
         // (Its disk is away at the first start of 0.8: the path is read from the note itself, so the line can say "connect".)
@@ -373,6 +375,7 @@ extension AppModel {
                     // The new video itself is gone (removed, or renamed in this moment and noted anew): nothing to copy.
                     if case LibraryError.gone = e { if self.secondOwed.first(where: { $0.id == o.id })?.place == o.place { self.dropOwed(o.id) } else { tried.remove(o.id) }; continue }
                     self.secondFault = (e as? LocalizedError)?.errorDescription ?? e.localizedDescription
+                    Library.say("A second copy could not be made and waits: \(self.secondFault ?? "")")
                     // The folder for the copies is away: the others would fail the same way.
                     if case LibraryError.away = e { self.secondAway = true; break loop }
                     self.secondAway = false

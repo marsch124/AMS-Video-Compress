@@ -33,6 +33,56 @@ extension Library {
     static func say(_ what: String) { book.add(what) }
     static func troubles() -> [Trouble] { book.list }
     static func clearTroubles() { book.clear() }
+    /// `-open:diary` with `-demo`: a few invented lines for pictures and tests.
+    static func seedTroubles() {
+        guard LaunchArg.has("-demo"), book.list.isEmpty else { return }
+        let now = Date()
+        book.add("A second copy could not be made and waits: “Backup” is not there now", day: now.addingTimeInterval(-3 * 86_400))
+        book.add("The Finder did not take the comment of a new file (it answered -1712)", day: now.addingTimeInterval(-26 * 3600))
+        book.add("Photos gave no answer in time, so the keyword of a new video waits until the app is opened again", day: now.addingTimeInterval(-7200))
+        book.add("The History could not be kept: there is not enough room on this disk", day: now.addingTimeInterval(-600))
+        book.add("The History could not be kept: there is not enough room on this disk", day: now.addingTimeInterval(-300))
+    }
+    /// A note could not be written (the disk is full, or the system refused): said in the diary.
+    static func notKept(_ name: String, _ error: Error) { say("\(name.prefix(1).uppercased() + name.dropFirst()) could not be kept: \(error.localizedDescription)") }
+
+    // MARK: Reading a note (0.9, his pick 3)
+
+    private static let unreadLock = NSLock()
+    nonisolated(unsafe) private static var unread: [(name: String, spare: Bool)] = []
+    /// Reads one of the app's notes (`name` as it stands in a sentence: "the queue", "the History"). One that cannot be
+    /// read is set aside and never written over, and its copy from the last start is used (`NoteFile`). That is written
+    /// into the diary, and the app says it once on the screen (`AppModel.tellUnread`).
+    static func open<T: Decodable>(_ type: T.Type, _ f: URL, _ name: String) -> (value: T?, came: NoteFile.Came) {
+        let r = NoteFile.read(type, at: f)
+        guard r.came == .spare || r.came == .lost else { return r }
+        let cap = name.prefix(1).uppercased() + name.dropFirst()
+        say(r.came == .spare ? "\(cap) could not be read. The app uses its copy from the last start; the unreadable note was set aside"
+                             : "\(cap) could not be read and there was no copy of it, so it starts empty; the unreadable note was set aside")
+        unreadLock.lock(); unread.append((name, r.came == .spare)); unreadLock.unlock()
+        Task { @MainActor in AppModel.current?.tellUnread() }
+        return r
+    }
+    /// The notes that could not be read since this was asked last.
+    static func takeUnread() -> [(name: String, spare: Bool)] { unreadLock.lock(); defer { unreadLock.unlock() }; let l = unread; unread = []; return l }
+
+    // MARK: Chosen folders (0.9, his pick 6)
+
+    /// The Mac says when its note of a chosen folder is ageing (the folder was moved or renamed, or the system was
+    /// updated). The note is then written anew at once, while the folder can still be opened. Before, the app ignored
+    /// that word, and one day the folder would not have opened. Returns the new note to keep; nil = nothing to do.
+    static func renewed(_ u: URL, stale: Bool, _ what: String) -> Data? {
+        guard stale else { return nil }
+        let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+        #if os(macOS)
+        let d = try? u.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        #else
+        let d = try? u.bookmarkData()
+        #endif
+        if d == nil { say("The \(deviceWord)’s permission for \(what) is ageing and could not be renewed. If it stops opening, choose it again in Settings") }
+        return d
+    }
+
     /// "Mac", "iPhone" or "iPad", for the words on a page.
     static var deviceWord: String {
         #if os(macOS)

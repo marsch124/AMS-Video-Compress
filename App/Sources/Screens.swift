@@ -513,6 +513,7 @@ struct QueuePane: View {
                 // 0.6: with "Two videos at once" two cards run; the heading says how long the whole queue still needs.
                 let run = all.filter { Queue.state($0.jobs) == .running }, failed = app.failed.filter { $0.askAt == nil }, bad = failed.count
                 if app.pausedByPower, !run.isEmpty || !waiting.isEmpty { powerCard }
+                if app.pausedByHeat, !run.isEmpty || !waiting.isEmpty { heatCard }
                 // 0.8: second copies that wait for their disk are said once, here, not under every video.
                 if let w = app.secondWaitLine {
                     HStack(spacing: 6) { Image(systemName: "externaldrive.badge.exclamationmark").imageScale(.large); Text(w).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 0) }
@@ -522,7 +523,7 @@ struct QueuePane: View {
                     Heading(word: app.paused ? "Paused" : (["Running"] + [app.timeLeft.map(Words.left)].compactMap { $0 }).joined(separator: " · "), symbol: app.paused ? "pause.fill" : "play.fill", colour: Look.act)
                     ForEach(run) { runningCard($0) }
                 }
-                else if app.paused || app.idle, !waiting.isEmpty, !app.pausedByPower { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
+                else if app.paused || app.idle, !waiting.isEmpty, !app.pausedByPower, !app.pausedByHeat { Button { app.resume() } label: { SymbolLabel("Go on", "play.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)) }
                 if !waiting.isEmpty { Heading(word: "Waiting · \(waiting.count)", symbol: "clock.fill", colour: Look.brown) }
                 ForEach(waiting) { row($0) }
                 if !over.isEmpty || bad > 0 {
@@ -568,6 +569,25 @@ struct QueuePane: View {
             Spacer(minLength: 2)
             Button { app.resume() } label: { SymbolLabel("Go on anyway", "play.fill") }.buttonStyle(Pill(colour: Look.act, soft: true)).fixedSize().accessibilityIdentifier("power-go")
         }.card(7).boxID("power-wait")
+    }
+    /// 0.9: the device is hot; the queue waits until it has cooled down. Gold, as everything that waits.
+    private var heatCard: some View {
+        HStack(spacing: 8) {
+            Badge(symbol: "thermometer.high", colour: Look.gold)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Waiting to cool down").font(.headline)
+                Text("This \(Library.deviceWord) is \(Trust.heatWord(app.heatAt)). \(heatWords)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 2)
+            Button { app.resume() } label: { SymbolLabel("Go on anyway", "play.fill") }.buttonStyle(Pill(colour: Look.act, soft: true)).fixedSize().accessibilityIdentifier("heat-go")
+        }.card(7).boxID("heat-wait")
+    }
+    private var heatWords: String {
+        #if os(iOS)
+        "When it has cooled down and the app is open, the queue goes on by itself."
+        #else
+        "The queue goes on by itself when it has cooled down."
+        #endif
     }
     private var powerWords: String {
         #if os(iOS)
@@ -788,7 +808,7 @@ struct AfterRun: View {
                 Text(app.whereGoes(chosen)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).accessibilityIdentifier("where-goes")
                 HStack(spacing: 8) {
                     Button { app.answered(run, 2) } label: { SymbolLabel("Keep old", "archivebox.fill") }.buttonStyle(Pill(colour: Look.act, big: true, wide: true)).accessibilityIdentifier("remove-no")
-                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel("Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
+                    Button { busy = true; Task { await app.removeOld(run, chosen); busy = false } } label: { SymbolLabel(app.checkingNew ? "Looking at the new videos…" : "Remove \(chosen.count)", "trash.fill") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true)).disabled(chosen.isEmpty || busy || app.renaming).accessibilityIdentifier("remove-yes")
                 }
                 // 0.8: not sure yet. The old videos stay, and the question comes back tomorrow, in a week or in a month.
                 VStack(spacing: 4) {

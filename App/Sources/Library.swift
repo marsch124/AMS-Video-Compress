@@ -93,7 +93,10 @@ enum Library {
         #if os(macOS)
         if let d = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) { return d }
         #endif
-        return (try? url.bookmarkData()) ?? Data()
+        if let d = try? url.bookmarkData() { return d }
+        // (0.9: said in the diary; the video is then found by its place alone, which works while the app may read there.)
+        say("The \(deviceWord) did not let the app note where a video lies, so it may not find it again after a restart")
+        return Data()
     }
     static func url(_ bookmark: Data, path: String) -> URL {
         var stale = false
@@ -167,7 +170,7 @@ enum Library {
                 }
                 known[f.key] = k
                 // A long first look is not lost when the app is closed in the middle.
-                if Date().timeIntervalSince(wrote) > 10 { wrote = Date(); try? JSONEncoder().encode(known).write(to: knownFile, options: .atomic) }
+                if Date().timeIntervalSince(wrote) > 10 { wrote = Date(); do { try JSONEncoder().encode(known).write(to: knownFile, options: .atomic) } catch { notKept("what the app read of this Mac’s videos", error) } }
             }
             guard var k else { continue }
             if k.broken { used[f.key] = k; continue }
@@ -179,7 +182,7 @@ enum Library {
             keys[f.key] = v; out.append(v); fresh.append(v)
             if Date().timeIntervalSince(told) > 0.5 { let now = fresh; fresh = []; told = Date(); await portion(now, false, [:], [], 0, Walk.Left()) }
         }
-        try? JSONEncoder().encode(used).write(to: knownFile, options: .atomic)
+        do { try JSONEncoder().encode(used).write(to: knownFile, options: .atomic) } catch { notKept("what the app read of this Mac’s videos", error) }
         await portion(out, true, keys, unread, silent, left)
     }
     private static func read(_ f: Walk.Found) async -> Known {
@@ -335,8 +338,8 @@ enum Library {
     // MARK: What this app made (0.5)
 
     static let madeFile = support.appendingPathComponent(LaunchArg.has("-demo") ? "made-demo.json" : "made.json")
-    static func madeList() -> [Made] { (try? JSONDecoder().decode([Made].self, from: Data(contentsOf: madeFile))) ?? [] }
-    static func keep(made l: [Made]) { try? JSONEncoder().encode(Array(l.suffix(5000))).write(to: madeFile, options: .atomic) }
+    static func madeList() -> [Made] { open([Made].self, madeFile, "the list of videos this app made").value ?? [] }
+    static func keep(made l: [Made]) { do { try JSONEncoder().encode(Array(l.suffix(5000))).write(to: madeFile, options: .atomic) } catch { notKept("the list of videos this app made", error) } }
     /// The new videos of the list that are still where they were saved, by key. One question to Photos for all of them.
     static func stillThere(_ l: [Made]) -> Set<String> {
         var out = Set<String>()
@@ -442,6 +445,38 @@ enum Library {
                 let stem = (n as NSString).deletingPathExtension
                 if n.hasPrefix("compare-") || n.hasPrefix("rename-") || n.hasPrefix("share-") || n.hasPrefix("still-") || n.hasPrefix("NSIRD_AMSVideoCompress") || (n.hasSuffix(".mov") && UUID(uuidString: stem) != nil) { try? FileManager.default.removeItem(at: d.appendingPathComponent(n)) }
             }
+        }
+    }
+    /// 0.9 (his pick 5): before a video is made, the disk it will LAND on is looked at, not only the Mac's own disk where
+    /// it is made: its room, and the biggest file it takes (an old-style disk takes none over 4 GB). Before, a new video
+    /// for an almost full or old-style disk was made to the end and failed only when it was moved there.
+    /// nil = fine (or it cannot be told, which never refuses); else the sentence for the row.
+    static func landing(for job: Job, way: SaveWay) -> String? {
+        guard case .file(let b, let path)? = job.clips.first?.place else { return nil }
+        var folder = try? newFolder()
+        #if os(macOS)
+        // Beside the old video, under the same conditions as saving itself.
+        if way.beside, job.clips.count == 1, !Inbox.isCopy(path) {
+            let old = url(b, path: path), beside = old.deletingLastPathComponent()
+            let h = old.startAccessingSecurityScopedResource(); defer { if h { old.stopAccessingSecurityScopedResource() } }
+            if FileManager.default.isWritableFile(atPath: beside.path) { folder = beside }
+        }
+        #endif
+        // (No folder: saving says so itself, in its own words.)
+        guard let door = folder else { return nil }
+        let held = door.startAccessingSecurityScopedResource(); defer { if held { door.stopAccessingSecurityScopedResource() } }
+        var at = door
+        // The folder may not be made yet: its nearest folder that is there stands on the same disk.
+        while !FileManager.default.fileExists(atPath: at.path), at.path != "/" { at = at.deletingLastPathComponent() }
+        guard let v = try? at.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeMaximumFileSizeKey, .volumeLocalizedNameKey, .volumeIdentifierKey]) else { return nil }
+        // On the disk where it is made, the room was measured already (`hasRoom`), more strictly.
+        let here = (try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
+        let same = here.flatMap { h in v.volumeIdentifier.map { h.isEqual($0) } } ?? false
+        let disk = v.volumeLocalizedName ?? at.lastPathComponent
+        switch Trust.landing(bytes: job.planBytes, free: same ? nil : v.volumeAvailableCapacity.map(Int64.init), biggest: v.volumeMaximumFileSize.map(Int64.init)) {
+        case .fine: return nil
+        case .full: return "There is not enough room on “\(disk)” for the new video (about \(Words.size(job.planBytes))). Make room there, or choose another folder for new files in Settings."
+        case .tooBigForDisk: return "“\(disk)” takes no file over \(Words.size(Int64(v.volumeMaximumFileSize ?? 0))), and the new video would be about \(Words.size(job.planBytes)). Choose a lighter size, or another folder for new files in Settings."
         }
     }
     static func hasRoom(for bytes: Int64) -> Bool {
@@ -570,6 +605,7 @@ enum Library {
             guard let u = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale) else { throw LibraryError.folder }
             let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
             guard FileManager.default.fileExists(atPath: u.path), !inTrash(u) else { throw LibraryError.folder }
+            if let d = renewed(u, stale: stale, "the folder for new files") { UserDefaults.standard.set(d, forKey: "newFolder") }
             return u
         }
         let base = URL.moviesDirectory
@@ -617,12 +653,13 @@ enum Library {
         if case .file(let b, let path)? = job.clips.first?.place {
             let u = url(b, path: path); let h = u.startAccessingSecurityScopedResource(); defer { if h { u.stopAccessingSecurityScopedResource() } }
             if let a = try? FileManager.default.attributesOfItem(atPath: u.path) {
-                try? FileManager.default.setAttributes([.creationDate: a[.creationDate] as Any, .modificationDate: a[.modificationDate] as Any].compactMapValues { $0 as? Date }, ofItemAtPath: out.path)
+                do { try FileManager.default.setAttributes([.creationDate: a[.creationDate] as Any, .modificationDate: a[.modificationDate] as Any].compactMapValues { $0 as? Date }, ofItemAtPath: out.path) }
+                catch { say("A new file could not get the day of its old video as its own day in the Finder (the day inside the video is kept)") }
             }
         }
         #if os(macOS)
         let tags = job.tags + (way.tag && !job.tags.contains(compressedTag) ? [compressedTag] : [])
-        if !tags.isEmpty { try? (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) }
+        if !tags.isEmpty { do { try (out as NSURL).setResourceValue(tags, forKey: .tagNamesKey) } catch { say("A new file could not get its Finder tags: \(error.localizedDescription)") } }
         #endif
         return .file(bookmark: bookmark(out), path: out.path)
     }
@@ -675,18 +712,38 @@ enum Library {
         // After a no, nothing is sent. The script itself runs where the system wants it, on the main thread.
         finderLine.async {
             let finder = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
-            guard AEDeterminePermissionToAutomateTarget(finder.aeDesc, typeWildCard, typeWildCard, true) == noErr else { return }
+            guard AEDeterminePermissionToAutomateTarget(finder.aeDesc, typeWildCard, typeWildCard, true) == noErr else { say("The Mac does not let the app tell the Finder, so new files get no Finder comment. System Settings › Privacy & Security › Automation changes that"); return }
             DispatchQueue.main.async {
                 // (A Finder that does not answer is not asked again until the app is opened anew: no standing still per file.)
                 guard !finderDeaf else { return }
                 var e: NSDictionary?; NSAppleScript(source: script)?.executeAndReturnError(&e)
-                if let code = e?[NSAppleScript.errorNumber] as? Int, code == -1712 || code == -1743 { finderDeaf = true }
+                if let code = e?[NSAppleScript.errorNumber] as? Int { if code == -1712 || code == -1743 { finderDeaf = true }; say("The Finder did not take the comment of a new file (it answered \(code))") }
             }
         }
         #endif
     }
 
     // MARK: Removing
+
+    /// 0.9 (his pick 2): right before an old video goes, the new one that takes its place is opened once more: pictures
+    /// from five places along it must be drawn (`Compressor.opens`). Before, only its weight was compared.
+    /// nil = it cannot be told now, and that never holds a removal back: a new video that lies only in iCloud is not
+    /// fetched for this look (Photos or the cloud holds it, and its weight was compared).
+    static func opensNow(_ p: Place) async -> Bool? {
+        switch p {
+        case .file(let b, let path):
+            let u = url(b, path: path); let held = u.startAccessingSecurityScopedResource(); defer { if held { u.stopAccessingSecurityScopedResource() } }
+            guard FileManager.default.fileExists(atPath: u.path) else { return false }
+            if Walk.isCloudOnly(u.path) { return nil }
+            return await Compressor.opens(AVURLAsset(url: u))
+        case .photos(let id):
+            guard let a = photo(id) else { return false }
+            let o = PHVideoRequestOptions(); o.isNetworkAccessAllowed = false; o.version = .current; o.deliveryMode = .highQualityFormat
+            let v: OpenVideo? = await withCheckedContinuation { c in PHImageManager.default().requestAVAsset(forVideo: a, options: o) { x, _, _ in c.resume(returning: x.map { OpenVideo(asset: $0, url: nil) }) } }
+            guard let v else { return nil }
+            return await Compressor.opens(v.asset)
+        }
+    }
 
     /// Photos asks once for all of them; files go to the Trash. Says which are really gone.
     /// `keep` (Mac): a file is kept 30 days in the app instead, where that is a move on the same disk; else the Trash, as before.
@@ -707,7 +764,8 @@ enum Library {
             #if os(macOS)
             if keep, hold(u) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash, kept: true)); continue }
             #endif
-            if (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash)) }
+            do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash)) }
+            catch { say("An old file could not be moved to the Trash, so it stays where it is: \(error.localizedDescription)") }
         }
         return gone
     }
@@ -797,8 +855,8 @@ enum Library {
     /// A file the app keeps for 30 days is never listed as a video (a look through the whole disk would find it).
     static func isKept(_ p: Place) -> Bool { if case .file(_, let path) = p { keptPrefixes.contains { path.hasPrefix($0) } } else { false } }
     /// Newest first.
-    static func keptList() -> [KeptOld] { ((try? JSONDecoder().decode([KeptOld].self, from: Data(contentsOf: keptFile))) ?? []).sorted { $0.day > $1.day } }
-    private static func keep(kept l: [KeptOld]) { try? JSONEncoder().encode(l).write(to: keptFile, options: .atomic) }
+    static func keptList() -> [KeptOld] { (open([KeptOld].self, keptFile, "the list of old files kept \(Trust.keepDays) days").value ?? []).sorted { $0.day > $1.day } }
+    private static func keep(kept l: [KeptOld]) { do { try JSONEncoder().encode(l).write(to: keptFile, options: .atomic) } catch { notKept("the list of old files kept \(Trust.keepDays) days", error) } }
     /// Each kept file lies in a folder of its own, so two with the same name never meet.
     static func keptPlace(_ k: KeptOld) -> URL { keptFolder.appendingPathComponent(k.id.uuidString, isDirectory: true).appendingPathComponent(k.name) }
 
@@ -829,7 +887,10 @@ enum Library {
         for k in was {
             let f = keptPlace(k)
             guard fm.fileExists(atPath: f.path) else { continue }
-            if now.timeIntervalSince(k.day) > Double(Trust.keepDays) * 86_400, (try? fm.trashItem(at: f, resultingItemURL: nil)) != nil { try? fm.removeItem(at: f.deletingLastPathComponent()); continue }
+            if now.timeIntervalSince(k.day) > Double(Trust.keepDays) * 86_400 {
+                if (try? fm.trashItem(at: f, resultingItemURL: nil)) != nil { try? fm.removeItem(at: f.deletingLastPathComponent()); continue }
+                say("An old file kept longer than \(Trust.keepDays) days could not be moved to the Trash; it stays in the app’s list")
+            }
             out.append(k)
         }
         let known = Set(was.map(\.id))

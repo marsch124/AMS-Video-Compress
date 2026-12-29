@@ -59,6 +59,7 @@ struct SettingsSheet: View {
         toggle("2.circle.fill", Look.act, "Two videos at once", "Quicker with many videos; each one takes a little longer", $app.twoAtOnce, "set-two")
         toggle("bell.fill", Look.violet, "Notice when the queue is done", app.noticeWhenDone ? notices ?? "Only while the app is not in front" : nil, $app.noticeWhenDone, "set-notice")
         if Power.now().level != nil { toggle("battery.25percent", Look.gold, "Stop on low battery", "Under \(Int(Trust.lowBattery * 100)) % the queue waits for the charger", $app.stopOnLowBattery, "set-battery") }
+        toggle("thermometer.high", Look.gold, "Pause when hot", "A hot \(Library.deviceWord) waits until it has cooled down, then goes on", $app.pauseWhenHot, "set-heat")
         #if os(macOS)
         toggle("clock.arrow.circlepath", Look.brown, "Keep old files \(Trust.keepDays) days", "A removed old file waits in the app, then goes to the Trash", $app.keepOld, "set-keep")
         #endif

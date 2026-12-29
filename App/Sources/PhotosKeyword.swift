@@ -114,13 +114,15 @@ enum PhotosKeyword {
             // -1743: the user (or the system) did not allow the app to control Photos. Not asked again for this video.
             if code == -1743 || code == -1744 {
                 lock.lock(); advice = "Photos did not let the app add its keyword to the new video. To allow it: System Settings › Privacy & Security › Automation › AMS Video Compress › Photos. The video itself is saved, and its caption says “\(Words.madeBy)”."; lock.unlock()
+                Library.say("Photos did not let the app add its keyword to a new video. System Settings › Privacy & Security › Automation changes that")
                 settle(id); return false
             }
             // -1712: Photos gave no answer in time. Asked again at the next start, not now.
-            if code == -1712 { lock.lock(); deaf = true; lock.unlock(); return false }
+            if code == -1712 { lock.lock(); deaf = true; lock.unlock(); Library.say("Photos gave no answer in time, so the keyword of a new video waits until the app is opened again"); return false }
             // -1728: Photos does not see the new video yet. Wait a moment and ask again.
             if go < 3 { try? await Task.sleep(for: .seconds(1.5)) }
         }
+        Library.say("Photos did not take the keyword of a new video after four tries; the app asks again when it is opened next")
         return false
     }
 }

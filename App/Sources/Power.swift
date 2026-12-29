@@ -9,6 +9,19 @@ import UIKit
 enum Power {
     /// The battery's level (0…1; nil = this device has none, or it cannot be read) and whether the charger is in.
     /// `-battery:<percent>` (tests and pictures): a battery at that level without a charger. With `-demo` alone: no battery.
+    /// 0.9, "Pause when hot": how hot the device says it is, in four steps: 0 normal, 1 warm, 2 hot, 3 very hot.
+    /// `-heat:<0…3>` (tests and pictures). With `-demo` alone: normal.
+    static func heat() -> Int {
+        if let h = LaunchArg.value("-heat").flatMap(Int.init) { return h }
+        if LaunchArg.has("-demo") { return 0 }
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return 0
+        case .fair: return 1
+        case .serious: return 2
+        case .critical: return 3
+        @unknown default: return 0
+        }
+    }
     @MainActor static func now() -> (level: Double?, plugged: Bool) {
         if let b = LaunchArg.value("-battery").flatMap(Double.init) { return (b / 100, false) }
         if LaunchArg.has("-demo") { return (nil, true) }
