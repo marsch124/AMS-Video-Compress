@@ -120,10 +120,10 @@ struct DiarySheet: View {
                 }
             }
             if lines.isEmpty {
-                Empty(symbol: "exclamationmark.bubble.fill", colour: Look.slate, title: "Nothing went wrong so far.", line: "What fails without a message is written down here: the last \(Diary.kept) things, on this \(Library.deviceWord).").card(8)
+                Empty(symbol: "list.bullet.clipboard.fill", colour: Look.slate, title: "Nothing went wrong so far.", line: "What fails without a message is written down here: the last \(Diary.kept) things, on this \(Library.deviceWord).").card(8)
                 Spacer(minLength: 0)
             } else {
-                Note(words: "Things that failed without a message, newest first. Nothing here needs you to act. When you report a fault, Copy gives all lines at once.", symbol: "exclamationmark.bubble.fill")
+                Note(words: "Things that failed without a message, newest first. Nothing here needs you to act. When you report a fault, Copy gives all lines at once.", symbol: "list.bullet.clipboard.fill")
                 Scroll { LazyVStack(spacing: 5) {
                     ForEach(lines) { t in
                         VStack(alignment: .leading, spacing: 1) {

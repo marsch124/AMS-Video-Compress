@@ -113,7 +113,7 @@ struct SettingsSheet: View {
         let n = Library.troubles().count
         Heading(word: "Checks", symbol: "checkmark.shield.fill", colour: Look.green).containerValue(\.isHead, true)
         row("checkmark.shield.fill", Look.green, "Check this \(Library.deviceWord)", CheckSheet.last ?? "An invented video goes through the whole path", "settings-check") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .check } }
-        row("exclamationmark.bubble.fill", Look.slate, "What went wrong", n == 0 ? "Nothing so far" : "\(n) \(n == 1 ? "line" : "lines") · what failed without a message", "settings-diary") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .diary } }
+        row("list.bullet.clipboard.fill", Look.slate, "What went wrong", n == 0 ? "Nothing so far" : "\(n) \(n == 1 ? "line" : "lines") · what failed without a message", "settings-diary") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .diary } }
     }
     @ViewBuilder private var home: some View {
         row("questionmark.circle.fill", Look.blue, "How it works", nil, "settings-guide") { page = .guide }
