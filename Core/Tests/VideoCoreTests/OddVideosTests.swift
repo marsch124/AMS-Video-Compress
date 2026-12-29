@@ -440,6 +440,25 @@ final class OddVideosTests: XCTestCase {
         for choice in [SizeChoice.iphone, .memory] { try await whole(src, c, await make(src, choice), choice) }
     }
 
+    /// A screen recording that stands still, cut in the middle of its standing picture (second review round of 0.9):
+    /// the last picture of the kept part begins long before its end. That is a whole video, not a broken one.
+    func testCutEndsInAStandingPicture() async throws {
+        var times = (0..<30).map { CMTime(value: CMTimeValue($0) * 20, timescale: 600) }          // one second of movement
+        times += [CMTime(value: 600, timescale: 600)]                                             // this picture stands for three seconds
+        times += (0..<30).map { CMTime(value: 2400 + CMTimeValue($0) * 20, timescale: 600) }      // movement again, to the end at 5 s
+        var c = Clip(times: times, end: CMTime(value: 3000, timescale: 600)); c.w = 1512; c.h = 982; c.channels = 0; c.picture = .screen; c.lines = .none
+        let src = try await draw("standing.mov", c)
+        let out = dir.appendingPathComponent("new-standing-cut.mov"), old = bytes(src)
+        let piece = try await Piece(asset: AVURLAsset(url: src), from: 0, to: 3)
+        do {
+            _ = try await within(90) { try await Compressor.make([piece], choice: .memory, limitMB: 500, oldBytes: old, out: out, handle: Handle(), mustBeSmaller: false, thirty: false, progress: { _ in }) }
+        } catch let e as EngineError { return XCTFail("A cut that ends in a standing picture was refused: \(e.words)") }
+        own.insert(out.lastPathComponent)
+        let long = try await AVURLAsset(url: out).load(.duration).seconds
+        XCTAssertEqual(long, 3, accuracy: 0.1, "The cut video is \(long) s long, not 3 s.")
+        left()
+    }
+
     // MARK: 9 Another camera's MP4
 
     /// An MP4 from another camera: H.264, the place written as other cameras do ("©xyz"), the day only in the file's header.

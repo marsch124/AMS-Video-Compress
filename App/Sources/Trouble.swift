@@ -22,13 +22,15 @@ final class TroubleBook: @unchecked Sendable {
         keep()
     }
     func clear() { lock.lock(); lines = []; lock.unlock(); keep() }
+    /// The app is about to go (quit, or to the back): what is owed is written now, not up to a second later.
+    func flush() { pen.sync { [self] in lock.lock(); let due = owed, l = lines; lock.unlock(); if due { try? JSONEncoder().encode(l).write(to: file, options: .atomic) } } }
     private var owed = false, wrote = Date.distantPast
     /// (When the diary itself cannot be written there is nowhere left to say so.)
     /// 0.9 (second reviewer): written at most once a second, and always the newest list. Before, each line was a writing
     /// of its own: a fault said for each of 20 000 videos wrote the file 20 000 times, and two writings could land in
     /// the wrong order.
     private func keep() {
-        lock.lock(); if owed { lock.unlock(); return }; owed = true; let wait = max(0, 1 - Date().timeIntervalSince(wrote)); lock.unlock()
+        lock.lock(); if owed { lock.unlock(); return }; owed = true; let wait = min(1, max(0, 1 - Date().timeIntervalSince(wrote))); lock.unlock()
         pen.asyncAfter(deadline: .now() + wait) { [self] in
             lock.lock(); owed = false; wrote = Date(); let l = lines; lock.unlock()
             try? JSONEncoder().encode(l).write(to: file, options: .atomic)
@@ -43,6 +45,7 @@ extension Library {
     static func say(_ what: String) { book.add(what) }
     static func troubles() -> [Trouble] { book.list }
     static func clearTroubles() { book.clear() }
+    static func flushTroubles() { book.flush() }
     /// `-open:diary` with `-demo`: a few invented lines for pictures and tests.
     static func seedTroubles() {
         guard LaunchArg.has("-demo"), book.list.isEmpty else { return }

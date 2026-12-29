@@ -782,8 +782,8 @@ struct AfterRun: View {
                 let tools = Group {
                     // 0.7: at the question about the old videos, the way back to the new ones and their buttons (Compare, Show, Share).
                     if back { Button { app.lookAgain(run) } label: { SymbolLabel("Back to the new videos", "arrow.uturn.backward") }.buttonStyle(Pill(colour: Look.act, soft: true)).disabled(busy).accessibilityIdentifier("after-back") }
-                    if !bad.isEmpty { Button { app.retryFailed(bad) } label: { SymbolLabel("Try again · \(bad.count) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).accessibilityIdentifier("after-retry") }
-                    if many > 1 { Button { app.sheet = .nameRun(run[0].run) } label: { SymbolLabel("Name all \(many)", "tag.fill") }.buttonStyle(Pill(colour: Look.brown, soft: true)).disabled(app.renaming).help("One name for all videos of this run, with a number or the day").accessibilityIdentifier("after-name-all") }
+                    if !bad.isEmpty { Button { app.retryFailed(bad) } label: { SymbolLabel("Try again · \(bad.count) failed", "arrow.clockwise") }.buttonStyle(Pill(colour: Look.act)).disabled(busy).accessibilityIdentifier("after-retry") }
+                    if many > 1 { Button { app.sheet = .nameRun(run[0].run) } label: { SymbolLabel("Name all \(many)", "tag.fill") }.buttonStyle(Pill(colour: Look.brown, soft: true)).disabled(app.renaming || busy).help("One name for all videos of this run, with a number or the day").accessibilityIdentifier("after-name-all") }
                 }
                 ViewThatFits(in: .horizontal) { HStack(spacing: 6) { tools }; Flow(gap: 6, centred: true) { tools } }
             }

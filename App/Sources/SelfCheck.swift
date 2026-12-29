@@ -668,7 +668,19 @@ final class SelfCheck {
     /// new files and in the 30-day list.
     @MainActor static func tidyAtStart(_ app: AppModel) {
         guard !CheckBag.left().isEmpty else { return }
-        Task { await Task.detached(priority: .utility) { SelfCheck.clearLeft() }.value; app.refreshKept() }
+        Task {
+            await Task.detached(priority: .utility) {
+                // (The folders must be open for this, as they are during a check: otherwise nothing can be removed in them.)
+                var doors = [try? Library.newFolder()]
+                #if os(macOS)
+                doors.append(Library.secondFolder())
+                #endif
+                let held = doors.compactMap { $0 }.filter { $0.startAccessingSecurityScopedResource() }
+                SelfCheck.clearLeft()
+                held.forEach { $0.stopAccessingSecurityScopedResource() }
+            }.value
+            app.refreshKept()
+        }
     }
     /// At the start of a run: what an earlier run left when the app was closed in the middle of it.
     nonisolated static func clearLeft() {
@@ -678,7 +690,8 @@ final class SelfCheck {
         let homes = Set(left.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
         for k in Library.keptList() where k.name.hasPrefix(CheckStep.prefix) && homes.contains(URL(fileURLWithPath: k.from).resolvingSymlinksInPath().path) { try? fm.removeItem(at: Library.keptPlace(k).deletingLastPathComponent()) }
         #endif
-        CheckBag.keep([])
+        // What is still there (the folder could not be written, or its disk is away) stays on the list for the next time.
+        CheckBag.keep(left.filter { p in fm.fileExists(atPath: p) || !fm.fileExists(atPath: (p as NSString).deletingLastPathComponent) })
     }
 }
 

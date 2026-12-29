@@ -98,6 +98,14 @@ enum Library {
         say("The \(deviceWord) did not let the app note where a video lies, so it may not find it again after a restart")
         return Data()
     }
+    /// Where a file is now, asked without connecting a disk or a share for it; nil when that cannot be told.
+    static func quietURL(_ bookmark: Data) -> URL? {
+        var stale = false
+        #if os(macOS)
+        if let u = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutMounting, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) { return u }
+        #endif
+        return try? URL(resolvingBookmarkData: bookmark, options: [.withoutMounting, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
     static func url(_ bookmark: Data, path: String) -> URL {
         var stale = false
         #if os(macOS)
@@ -685,7 +693,7 @@ enum Library {
         if !tags.isEmpty { do { try (half as NSURL).setResourceValue(tags, forKey: .tagNamesKey) } catch { say("A new file could not get its Finder tags: \(error.localizedDescription)") } }
         #endif
         saving(job.id, .file(bookmark: Data(), path: out.path))
-        do { try FileManager.default.moveItem(at: half, to: out) } catch { try? FileManager.default.removeItem(at: half); throw error }
+        do { try FileManager.default.moveItem(at: half, to: out) } catch { saving(job.id, nil); try? FileManager.default.removeItem(at: half); throw error }
         Plug.at("moved")   // (pull-the-plug test: under its real name; the queue does not know yet)
         return .file(bookmark: bookmark(out), path: out.path)
     }
@@ -802,7 +810,11 @@ enum Library {
             if keep, hold(u) != nil { gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash, kept: true)); Plug.at("one"); continue }
             #endif
             do { try FileManager.default.trashItem(at: u, resultingItemURL: nil); gone.append(Removal(place: .file(bookmark: b, path: path), how: .trash)) }
-            catch { say("An old file could not be moved to the Trash, so it stays where it is: \(error.localizedDescription)") }
+            catch {
+                // (Second review round: a file that is no longer there does not "stay where it is".)
+                if !FileManager.default.fileExists(atPath: u.path), !diskAway(path) { say("An old file was no longer where it had been, so there was nothing to move to the Trash") }
+                else { say("An old file could not be moved to the Trash, so it stays where it is: \(error.localizedDescription)") }
+            }
             Plug.at("one")   // (pull-the-plug test: one old video is removed, the others not yet)
         }
         return gone

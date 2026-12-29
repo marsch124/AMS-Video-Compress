@@ -32,6 +32,8 @@ struct VideoCompressApp: App {
 /// `-quiet`: a test copy that never shows on the screen or in the Dock; its window lies outside the screen for pictures.
 final class Quiet: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ n: Notification) { if LaunchArg.has("-quiet") { NSApp.setActivationPolicy(.accessory) } }
+    /// (0.9: a line of "What went wrong" said in the last second is written before the app goes.)
+    func applicationWillTerminate(_ n: Notification) { Library.flushTroubles() }
     func applicationDidFinishLaunching(_ n: Notification) {
         MacKeys.start()   // 0.8: the Finder's "Make Video Smaller" and the bare keys of the list
         guard LaunchArg.has("-quiet") else { return }
@@ -117,7 +119,7 @@ struct RootView: View {
         .onChange(of: width) { _, w in if w == .regular { if choosingSize { app.sheet = nil }; choosingSize = false; closing = false } }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: .showQueue)) { _ in app.tab = 1 }
-        .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } }
+        .onChange(of: phase) { _, p in if p == .active { app.cameToFront(); app.loadPhotos(); Task { await app.takeShared() } } else if p == .background { Library.flushTroubles() } }
     }
     private func keywords() {
         #if os(macOS)

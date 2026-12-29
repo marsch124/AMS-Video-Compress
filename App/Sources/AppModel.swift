@@ -221,10 +221,14 @@ final class AppModel {
             // 0.9 (pull-the-plug test): a new video got its new name in the moment the app was ended. The file has the name,
             // the queue did not know yet. The queue takes the name and the place the file really has (the app's own mark
             // on the file follows it), so the card, the History and the file say the same again.
+            // (Second review round: the folder for new files is opened once, not for every video; a video on a disk that is
+            // not connected is left alone; and no disk or share is connected for this look.)
+            var door: URL?, held = false, opened = false
+            defer { if held { door?.stopAccessingSecurityScopedResource() } }
             for i in jobs.indices where jobs[i].state == .done {
-                guard case .file(let b, let path)? = jobs[i].made, !b.isEmpty, !FileManager.default.fileExists(atPath: path) else { continue }
-                let door = try? Library.newFolder(); let held = door?.startAccessingSecurityScopedResource() ?? false; defer { if held { door?.stopAccessingSecurityScopedResource() } }
-                let u = Library.url(b, path: path)
+                guard case .file(let b, let path)? = jobs[i].made, !b.isEmpty, !Library.diskAway(path) else { continue }
+                if !opened { opened = true; door = try? Library.newFolder(); held = door?.startAccessingSecurityScopedResource() ?? false }
+                guard !FileManager.default.fileExists(atPath: path), let u = Library.quietURL(b) else { continue }
                 guard u.path != path, FileManager.default.fileExists(atPath: u.path), !Library.inTrash(u) else { continue }
                 let stem = u.deletingPathExtension().lastPathComponent
                 renamed.append((jobs[i].id, .file(bookmark: b, path: path)))
@@ -1404,7 +1408,8 @@ final class AppModel {
         if !pausedByPower, !pausedByHeat { tellDone { [weak self] in if let self, self.live.isEmpty, !self.pausedByPower, !self.pausedByHeat { BackgroundRun.shared.end(done: self.open == 0) } } }
         #else
         if !pausedByPower, !pausedByHeat { tellDone {} }
-        if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
+        // (Not while it waits to cool down: asleep, the Mac would never look again.)
+        if !pausedByHeat { if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil }
         #endif
         loadPhotos()
         // The video chip was taken away: try again by itself while the app is in front.
@@ -1449,6 +1454,10 @@ final class AppModel {
         for h in handles.values { h.resume() }
         if !live.isEmpty { wake() }
         go()
+        #if os(macOS)
+        // (The wait to cool down kept the Mac awake; with nothing running now, it may sleep again.)
+        if live.isEmpty, let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
+        #endif
     }
     /// Stops these running sizes and leaves them out; the next one starts.
     func stop(_ ids: [UUID]) {
@@ -1526,6 +1535,8 @@ final class AppModel {
         let rest: @MainActor @Sendable () -> Void = { [weak self] in if let self, self.pausedByHeat { BackgroundRun.shared.end(done: false) } }
         if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting to cool down", "This \(device) is \(word). Open the app when it has cooled down and the queue goes on.", then: rest) } else { rest() }
         #else
+        // (Also when the wait begins between two videos or before the first one: then nothing had asked for it yet.)
+        if activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Waiting to cool down") }
         // Said once for a queue, not at every round of hot and cool.
         if noticeWhenDone, !AppModel.isDemo, !inFront, !heatTold { heatTold = true; Notice.tell("Waiting to cool down", "This \(device) is \(word). The queue goes on by itself when it has cooled down.") }
         #endif
@@ -1565,6 +1576,9 @@ final class AppModel {
         // Paused in the moment between being chosen and beginning.
         if paused { h.pause() }
         set(j.id) { $0.state = .running }
+        // (Second review round: a mark "being saved" from an earlier try of this video must not live on. It names a file
+        // name; if another video took that name since, a later start could take that file for this video's new one.)
+        Library.saving(j.id, nil)
         defer { handles[j.id] = nil; parts[j.id] = nil; fetchings[j.id] = nil; worked[j.id] = nil; openers[j.id] = nil }
         let tmp = Library.temp.appendingPathComponent(j.id.uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -1716,20 +1730,29 @@ final class AppModel {
         // (Second reviewer: only the new videos whose old one is to go; each look has 30 seconds, so a disk that stopped
         // answering cannot hold the card for good; and the button counts along.)
         let going = Set(places), toLook = run.filter { j in j.state == .done && j.made != nil && j.clips.contains { going.contains($0.place) } }
-        var broken: Job?, unsure = 0
+        // (Second review round: a size that is made again while the app looks. Its old video must stay for it.)
+        let busyNow: (Job) -> Bool = { $0.state == .waiting || $0.state == .running || $0.state == .paused }
+        let card = Set(run.map(\.id)).union(mine.map(\.id)), wasBusy = Set(jobs.filter { card.contains($0.id) && busyNow($0) }.map(\.id))
+        var broken: Job?, silent: Job?, unsure = 0
         looking = (0, toLook.count); defer { looking = nil }
-        for (n, j) in toLook.enumerated() where broken == nil {
+        for (n, j) in toLook.enumerated() {
             looking = (n, toLook.count)
             guard let m = j.made else { continue }
-            switch (await Library.within(30) { await Library.opensNow(m) }) ?? nil {
-            case false?: broken = j
-            case nil: unsure += 1
-            default: break
-            }
+            // No answer in 30 seconds is not "cannot tell": the new video is unproven, so nothing goes. And no further look.
+            guard let answer = await Library.within(30, { await Library.opensNow(m) }) else { silent = j; break }
+            if answer == false { broken = j; break }
+            if answer == nil { unsure += 1 }
         }
         looking = nil
+        if let silent {
+            Library.say("Before removing old videos, the new video “\(silent.name)” gave no answer for 30 seconds, so nothing was removed")
+            message = "The new video “\(silent.name)” gave no answer just now, so nothing was removed. Check that its disk is connected, then try again."; return
+        }
+        if jobs.contains(where: { card.contains($0.id) && busyNow($0) && !wasBusy.contains($0.id) }) {
+            message = "One of these videos is being made again, so nothing was removed. Ask again when it is done."; return
+        }
         // Not opened again is not the same as broken: it was looked at when it was made, and it is there. But it is written down.
-        if broken == nil, unsure > 0 { Library.say("\(unsure) new \(unsure == 1 ? "video lies" : "videos lie") only in iCloud or gave no answer in time, so \(unsure == 1 ? "it was" : "they were") not opened again before the old \(unsure == 1 ? "video" : "videos") went (\(unsure == 1 ? "it was" : "they were") looked at when made)") }
+        if broken == nil, unsure > 0 { Library.say("\(unsure) new \(unsure == 1 ? "video lies" : "videos lie") only in iCloud, so \(unsure == 1 ? "it was" : "they were") not opened again before the old \(unsure == 1 ? "video" : "videos") went (\(unsure == 1 ? "it was" : "they were") looked at when made)") }
         if let broken {
             Library.say("Before removing old videos, the new video “\(broken.name)” could not be opened, so nothing was removed")
             message = "The new video “\(broken.name)” could not be opened just now, so nothing was removed. Play it once. If it does not play, make it again from the old video."; return

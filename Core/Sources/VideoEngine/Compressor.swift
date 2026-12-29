@@ -365,7 +365,7 @@ public enum Compressor {
         // whether the pictures were read to the end: a picture line that stopped early would simply leave its last picture
         // standing. So the last picture that was read must reach the old video's own last picture (or the end of the kept
         // part), within the same 0.6 s or one hundredth of the length. Not asked where it cannot be told (a joined video).
-        if video == nil, let last = await lastPicture(track) {
+        if video == nil, let last = await lastPicture(track, before: stop) {
             let must = min(last, stop).seconds
             if must - reach.at > max(0.6, (stop - start).seconds * 0.01) { reader.cancelReading(); writer.cancelWriting(); throw EngineError.broken("The new video was not whole, so it was thrown away.") }
         }
@@ -481,16 +481,30 @@ public enum Compressor {
     private final class Reach: @unchecked Sendable { var at = -Double.greatestFiniteMagnitude }
     /// Where the old video's last picture begins, on the video's own time line. nil when it cannot be told: no file of its
     /// own behind the track, or the last picture lies in a part that is not shown.
-    static func lastPicture(_ track: AVAssetTrack) async -> CMTime? {
-        guard let c = track.makeSampleCursorAtLastSampleInDecodeOrder() else { return nil }
-        let at = c.presentationTimeStamp
-        guard at.isNumeric, let parts = try? await track.load(.segments) else { return nil }
+    /// `before` (second review round): for a video that is cut before its last picture, the last picture that BEGINS before
+    /// the end of the kept part. It may begin long before that end (a screen recording that stands still: one picture for
+    /// 30 seconds). Before, the end of the kept part itself was asked for, and such a cut was thrown away every time.
+    static func lastPicture(_ track: AVAssetTrack, before stop: CMTime? = nil) async -> CMTime? {
+        guard let c = track.makeSampleCursorAtLastSampleInDecodeOrder(), let parts = try? await track.load(.segments) else { return nil }
         // A track can show its pictures at other times than it keeps them (a video that was trimmed, or that begins late).
-        for s in parts where !s.isEmpty && s.timeMapping.source.containsTime(at) {
-            let m = s.timeMapping; guard m.source.duration.seconds > 0, m.target.start.isNumeric else { return nil }
-            return m.target.start + CMTime(seconds: (at - m.source.start).seconds / m.source.duration.seconds * m.target.duration.seconds, preferredTimescale: 600)
+        func shown(_ at: CMTime) -> CMTime? {
+            guard at.isNumeric else { return nil }
+            for s in parts where !s.isEmpty && s.timeMapping.source.containsTime(at) {
+                let m = s.timeMapping; guard m.source.duration.seconds > 0, m.target.start.isNumeric else { return nil }
+                return m.target.start + CMTime(seconds: (at - m.source.start).seconds / m.source.duration.seconds * m.target.duration.seconds, preferredTimescale: 600)
+            }
+            return nil
         }
-        return nil
+        guard let end = shown(c.presentationTimeStamp) else { return nil }
+        guard let stop, stop.isNumeric, end >= stop else { return end }
+        guard let s = parts.first(where: { !$0.isEmpty && $0.timeMapping.target.containsTime(stop) }) else { return nil }
+        let m = s.timeMapping; guard m.target.duration.seconds > 0, m.source.start.isNumeric else { return nil }
+        let inside = m.source.start + CMTime(seconds: (stop - m.target.start).seconds / m.target.duration.seconds * m.source.duration.seconds, preferredTimescale: 600)
+        guard let k = track.makeSampleCursor(presentationTimeStamp: inside) else { return nil }
+        // (The picture that begins exactly at the end is not part of the kept part: the one before it is the last.)
+        if k.presentationTimeStamp >= inside, k.stepInPresentationOrder(byCount: -1) != -1 { return nil }
+        guard k.presentationTimeStamp.isNumeric, k.presentationTimeStamp < inside else { return nil }
+        return shown(k.presentationTimeStamp)
     }
 
     /// Leaving the app can take the video chip away: that is a break, not a fault of the video.
