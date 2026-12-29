@@ -59,7 +59,7 @@ struct SettingsSheet: View {
         toggle("2.circle.fill", Look.act, "Two videos at once", "Quicker with many videos; each one takes a little longer", $app.twoAtOnce, "set-two")
         toggle("bell.fill", Look.violet, "Notice when the queue is done", app.noticeWhenDone ? notices ?? "Only while the app is not in front" : nil, $app.noticeWhenDone, "set-notice")
         if Power.now().level != nil { toggle("battery.25percent", Look.gold, "Stop on low battery", "Under \(Int(Trust.lowBattery * 100)) % the queue waits for the charger", $app.stopOnLowBattery, "set-battery") }
-        toggle("thermometer.high", Look.gold, "Pause when hot", "A hot \(Library.deviceWord) waits until it has cooled down, then goes on", $app.pauseWhenHot, "set-heat")
+        toggle("thermometer.high", Look.gold, "Pause when hot", "The queue waits while this \(Library.deviceWord) is hot, then goes on", $app.pauseWhenHot, "set-heat")
         #if os(macOS)
         toggle("clock.arrow.circlepath", Look.brown, "Keep old files \(Trust.keepDays) days", "A removed old file waits in the app, then goes to the Trash", $app.keepOld, "set-keep")
         #endif
@@ -111,9 +111,11 @@ struct SettingsSheet: View {
     /// 0.9: the app looks after itself: a check of the whole path on this device, and the diary of quiet failures.
     @ViewBuilder private var checks: some View {
         let n = Library.troubles().count
-        Heading(word: "Checks", symbol: "checkmark.shield.fill", colour: Look.green).containerValue(\.isHead, true)
-        row("checkmark.shield.fill", Look.green, "Check this \(Library.deviceWord)", CheckSheet.last ?? "An invented video goes through the whole path", "settings-check") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .check } }
-        row("list.bullet.clipboard.fill", Look.slate, "What went wrong", n == 0 ? "Nothing so far" : "\(n) \(n == 1 ? "line" : "lines") · what failed without a message", "settings-diary") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .diary } }
+        // The row's sign says nothing about the result (a green tick would stand beside "2 steps failed"); a failed check shows the warning sign.
+        let failed = CheckSheet.last?.contains("failed") == true
+        Heading(word: "Checks", symbol: "stethoscope", colour: Look.green).containerValue(\.isHead, true)
+        row(failed ? "exclamationmark.triangle.fill" : "stethoscope", failed ? Look.alarm : Look.green, "Check this \(Library.deviceWord)", CheckSheet.last ?? "An invented video goes through the whole path", "settings-check") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .check } }
+        row("list.bullet.clipboard.fill", Look.slate, "What went wrong", n == 0 ? "Nothing so far" : "\(n) \(n == 1 ? "line" : "lines") · what failed quietly", "settings-diary") { dismiss(); Task { try? await Task.sleep(for: .milliseconds(400)); app.sheet = .diary } }
     }
     @ViewBuilder private var home: some View {
         row("questionmark.circle.fill", Look.blue, "How it works", nil, "settings-guide") { page = .guide }

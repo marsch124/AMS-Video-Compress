@@ -1,0 +1,8 @@
+Hardening: the app is harder to break. No new feature for making videos.
+1. Settings > Checks > "Check this Mac" > "Run the check". An invented video of 3 seconds goes through the whole path in 9 steps; each step gets a green tick or says why not. None of your videos is touched.
+2. Settings > Checks > "What went wrong": what failed without a message, newest first. Empty is good. "Copy" for a fault report.
+3. Make a few videos smaller as usual, then "Remove the old videos?" > Remove: the button says "Looking at the new videos..." for a moment, then removes. Nothing else should feel different.
+4. Send a new video to a full stick or to one in the old format (no file over 4 GB): the queue says so before it starts, not after.
+5. A hot Mac: a gold card "Waiting to cool down" at the top of the queue; it goes on by itself. "Go on anyway" runs through. Settings > Queue > "Pause when hot".
+6. A very big list should stay quick while the videos arrive.
+7. Sums from 1000 GB are said in TB.

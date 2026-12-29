@@ -100,6 +100,7 @@ final class AppModel {
     private(set) var heatAt = 0
     /// "Go on anyway" was pressed: the heat is not asked about again until the device has cooled down.
     private var heatOverride = false
+    @ObservationIgnored private var heatTold = false
     /// 0.9: the new videos are being opened once more, before their old ones go.
     private(set) var checkingNew = false
     /// The switches of the queue (0.6). Tests and pictures set them by launch words and keep nothing.
@@ -211,6 +212,8 @@ final class AppModel {
             // The copy is from the last start: what was made since may wait in it once more. Nothing runs until the user has looked.
             if note.came == .spare, Queue.next(jobs) != nil { paused = true; queueFromSpare = true }
         }
+        // (The system tells of a change only after the heat was asked once.)
+        _ = ProcessInfo.processInfo.thermalState
         NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkPower() }
         }
@@ -1466,7 +1469,7 @@ final class AppModel {
         if pausedByPower { if chargerIn() { resume() } }
         else if !paused, !live.isEmpty || Queue.next(jobs) != nil, lowBattery() { holdForPower() }
         // 0.9: and the heat, in the same looks (and at once when the device says its heat changed).
-        if live.isEmpty && Queue.next(jobs) == nil { heatOverride = false }
+        if live.isEmpty && Queue.next(jobs) == nil { heatOverride = false; heatTold = false }
         if pausedByHeat { if cooled() { resume() } }
         else if !paused, !live.isEmpty || Queue.next(jobs) != nil, tooHot() { holdForHeat() }
     }
@@ -1483,15 +1486,16 @@ final class AppModel {
     private func holdForHeat() {
         guard !pausedByHeat else { return }
         pausedByHeat = true; pause(); watchPower()
-        // While it waits, the device may sleep and the screen may go dark: that is how it cools down.
+        // While it waits, the screen may go dark. iPhone and iPad may sleep too; the Mac stays awake (0.9, second reviewer):
+        // asleep it would never look again, and a queue left alone overnight would not go on by itself. Idle, it cools down.
         let word = Trust.heatWord(heatAt), device = Library.deviceWord
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
         let rest: @MainActor @Sendable () -> Void = { [weak self] in if let self, self.pausedByHeat { BackgroundRun.shared.end(done: false) } }
         if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting to cool down", "This \(device) is \(word). Open the app when it has cooled down and the queue goes on.", then: rest) } else { rest() }
         #else
-        if noticeWhenDone, !AppModel.isDemo, !inFront { Notice.tell("Waiting to cool down", "This \(device) is \(word). The queue goes on by itself when it has cooled down.") }
-        if let activity { ProcessInfo.processInfo.endActivity(activity) }; activity = nil
+        // Said once for a queue, not at every round of hot and cool.
+        if noticeWhenDone, !AppModel.isDemo, !inFront, !heatTold { heatTold = true; Notice.tell("Waiting to cool down", "This \(device) is \(word). The queue goes on by itself when it has cooled down.") }
         #endif
     }
     /// Waiting for the heat ends when the device is back at "warm" or cooler, or the switch was turned off.

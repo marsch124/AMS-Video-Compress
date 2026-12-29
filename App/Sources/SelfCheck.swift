@@ -71,7 +71,8 @@ struct CheckStep: Identifiable, Equatable {
     }
     var colour: Color {
         switch kind {
-        case .draw: Look.violet; case .make: Look.gold; case .save: Look.brown; case .tag: Look.green; case .comment: Look.navy
+        // (Not gold and not green: on this page gold would say "waits" and green "passed".)
+        case .draw: Look.violet; case .make: Look.orange; case .save: Look.brown; case .tag: Look.olive; case .comment: Look.navy
         case .second: Look.indigo; case .remove: Look.plum; case .back: Look.blue; case .tidy: Look.slate
         }
     }
@@ -577,6 +578,8 @@ final class SelfCheck {
         var home: URL?, mark = Data()
         do {
             guard Library.exists(new), Library.bytes(new) == newBytes else { throw CheckFault("The new video is not where it was saved, so nothing was removed.") }
+            // The same second look the card takes since 0.9: the new video is opened and five pictures of it are drawn.
+            guard await Library.opensNow(new) != false else { throw CheckFault("The new video could not be opened just now, so nothing was removed.") }
             let free = Words.freeName("\(CheckStep.prefix) old video") { fm.fileExists(atPath: folder.appendingPathComponent($0 + ".mov").path) }
             let u = folder.appendingPathComponent(free + ".mov")
             do { try fm.copyItem(at: tmp, to: u) } catch { throw CheckFault("The invented old video could not be laid into “\(folder.lastPathComponent)”: \(error.localizedDescription)") }

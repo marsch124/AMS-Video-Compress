@@ -326,6 +326,7 @@ public enum Compressor {
         writer.startSession(atSourceTime: start)
 
         let work = Work(reader: reader, writer: writer, lines: lines)
+        let reach = Reach()
         // A time-lapse keeps one picture of `fast` (of "30 pictures a second": of those it keeps) and shows them `fast` times as soon.
         let every = (plan.every ?? 1) * fast
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -340,6 +341,7 @@ public enum Compressor {
                         guard handle.mayGoOn(), work.writer.status == .writing, let b = o.copyNextSampleBuffer() else {
                             last.over = true; i.markAsFinished(); group.leave(); return
                         }
+                        if n == 0 { reach.at = max(reach.at, CMSampleBufferGetPresentationTimeStamp(b).seconds) }
                         // "30 pictures a second": of a fast video only every second (third, fourth) picture goes on.
                         if n == 0, every > 1 { last.seen += 1; if (last.seen - 1) % every != 0 { continue } }
                         guard i.append(n == 0 && fast > 1 ? sooner(b, from: start, by: fast) : b) else { last.over = true; i.markAsFinished(); group.leave(); return }
@@ -359,6 +361,14 @@ public enum Compressor {
         // last picture that stands for a while (a screen recording where nothing moved any more) was cut short, and from
         // 0.6 s on the length check threw the new video away: such a video could never be made smaller.
         let whole = try await asset.load(.duration), stop = range?.end ?? whole
+        // 0.9 (second reviewer): since the new video always ends where the old one ends, its length alone no longer shows
+        // whether the pictures were read to the end: a picture line that stopped early would simply leave its last picture
+        // standing. So the last picture that was read must reach the old video's own last picture (or the end of the kept
+        // part), within the same 0.6 s or one hundredth of the length. Not asked where it cannot be told (a joined video).
+        if video == nil, let last = await lastPicture(track) {
+            let must = min(last, stop).seconds
+            if must - reach.at > max(0.6, (stop - start).seconds * 0.01) { reader.cancelReading(); writer.cancelWriting(); throw EngineError.broken("The new video was not whole, so it was thrown away.") }
+        }
         if stop.isNumeric, stop > start { writer.endSession(atSourceTime: fast > 1 ? start + CMTimeMultiplyByRatio(stop - start, multiplier: 1, divisor: Int32(fast)) : stop) }
         await work.writer.finishWriting()
         guard work.writer.status == .completed else { throw plain(work.writer.error, reading: false) }
@@ -467,6 +477,21 @@ public enum Compressor {
         init(reader: AVAssetReader, writer: AVAssetWriter, lines: [(AVAssetReaderOutput, AVAssetWriterInput)]) { self.reader = reader; self.writer = writer; self.lines = lines }
     }
     private final class Last: @unchecked Sendable { var over = false; var told = -1.0; var seen = 0 }
+    /// How far the pictures were read, in seconds of the old video (written by the picture line only, read when all lines are over).
+    private final class Reach: @unchecked Sendable { var at = -Double.greatestFiniteMagnitude }
+    /// Where the old video's last picture begins, on the video's own time line. nil when it cannot be told: no file of its
+    /// own behind the track, or the last picture lies in a part that is not shown.
+    static func lastPicture(_ track: AVAssetTrack) async -> CMTime? {
+        guard let c = track.makeSampleCursorAtLastSampleInDecodeOrder() else { return nil }
+        let at = c.presentationTimeStamp
+        guard at.isNumeric, let parts = try? await track.load(.segments) else { return nil }
+        // A track can show its pictures at other times than it keeps them (a video that was trimmed, or that begins late).
+        for s in parts where !s.isEmpty && s.timeMapping.source.containsTime(at) {
+            let m = s.timeMapping; guard m.source.duration.seconds > 0, m.target.start.isNumeric else { return nil }
+            return m.target.start + CMTime(seconds: (at - m.source.start).seconds / m.source.duration.seconds * m.target.duration.seconds, preferredTimescale: 600)
+        }
+        return nil
+    }
 
     /// Leaving the app can take the video chip away: that is a break, not a fault of the video.
     /// 0.9: never the system's own words. Before, they went to the screen as they came ("Invalid sample cursor" for a
@@ -477,7 +502,7 @@ public enum Compressor {
         // -11847 = interrupted, -11819 = the media service was restarted.
         if e.domain == AVFoundationErrorDomain, [-11847, -11819].contains(e.code) { return .interrupted }
         if isFull(e) { return .broken("There is not enough free space.") }
-        return .broken(reading ? "This video could not be read to its end. It may be damaged." : "The new video could not be written.")
+        return .broken(reading ? "This video could not be read to its end. It may be damaged, or its disk was disconnected." : "The new video could not be written.")
     }
     /// A full disk, as the video system, the file system or the system below them says it (also as the reason behind another fault).
     private static func isFull(_ e: NSError, depth: Int = 0) -> Bool {

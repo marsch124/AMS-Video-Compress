@@ -18,12 +18,22 @@ final class TroubleBook: @unchecked Sendable {
     init() { lines = LaunchArg.has("-demo") ? [] : NoteFile.read([Trouble].self, at: file).value ?? [] }
     var list: [Trouble] { lock.lock(); defer { lock.unlock() }; return lines }
     func add(_ what: String, day: Date = Date()) {
-        lock.lock(); lines = Diary.add(lines, what, day: day); let l = lines; lock.unlock()
-        keep(l)
+        lock.lock(); lines = Diary.add(lines, what, day: day); lock.unlock()
+        keep()
     }
-    func clear() { lock.lock(); lines = []; lock.unlock(); keep([]) }
+    func clear() { lock.lock(); lines = []; lock.unlock(); keep() }
+    private var owed = false, wrote = Date.distantPast
     /// (When the diary itself cannot be written there is nowhere left to say so.)
-    private func keep(_ l: [Trouble]) { let f = file; pen.async { try? JSONEncoder().encode(l).write(to: f, options: .atomic) } }
+    /// 0.9 (second reviewer): written at most once a second, and always the newest list. Before, each line was a writing
+    /// of its own: a fault said for each of 20 000 videos wrote the file 20 000 times, and two writings could land in
+    /// the wrong order.
+    private func keep() {
+        lock.lock(); if owed { lock.unlock(); return }; owed = true; let wait = max(0, 1 - Date().timeIntervalSince(wrote)); lock.unlock()
+        pen.asyncAfter(deadline: .now() + wait) { [self] in
+            lock.lock(); owed = false; wrote = Date(); let l = lines; lock.unlock()
+            try? JSONEncoder().encode(l).write(to: file, options: .atomic)
+        }
+    }
 }
 
 extension Library {
@@ -123,7 +133,7 @@ struct DiarySheet: View {
                 Empty(symbol: "list.bullet.clipboard.fill", colour: Look.slate, title: "Nothing went wrong so far.", line: "What fails without a message is written down here: the last \(Diary.kept) things, on this \(Library.deviceWord).").card(8)
                 Spacer(minLength: 0)
             } else {
-                Note(words: "Things that failed without a message, newest first. Nothing here needs you to act. When you report a fault, Copy gives all lines at once.", symbol: "list.bullet.clipboard.fill")
+                Note(words: "What failed quietly, or was said only once, newest first. Most lines need nothing from you. When you report a fault, Copy gives all lines at once.", symbol: "list.bullet.clipboard.fill")
                 Scroll { LazyVStack(spacing: 5) {
                     ForEach(lines) { t in
                         VStack(alignment: .leading, spacing: 1) {

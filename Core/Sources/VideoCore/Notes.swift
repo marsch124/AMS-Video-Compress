@@ -82,8 +82,19 @@ public enum NoteFile {
     /// Reads a note. `value` is nil for `.none` and `.lost`.
     public static func read<T: Decodable>(_ type: T.Type, at f: URL, now: Date = Date()) -> (value: T?, came: Came) {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: f.path) else { return (nil, .none) }
-        if let d = try? Data(contentsOf: f), let v = try? JSONDecoder().decode(T.self, from: d) {
+        guard fm.fileExists(atPath: f.path) else {
+            // 0.9 (second reviewer): the note is not there but its spare is. That is the moment after an unreadable note
+            // was set aside and before the spare stood in its place (the app was closed, or the disk was full). The spare
+            // is used and put in its place; without this the app started empty without a word. The app itself never
+            // removes one of its notes.
+            if let s = try? Data(contentsOf: spare(f)), let v = try? JSONDecoder().decode(T.self, from: s) { try? s.write(to: f, options: .atomic); return (v, .spare) }
+            return (nil, .none)
+        }
+        // A note that is there but gives no bytes is asked twice more, a moment apart: a passing fault of the disk must
+        // not make a good note count as damaged.
+        var d = try? Data(contentsOf: f)
+        for _ in 0..<2 where d == nil { Thread.sleep(forTimeInterval: 0.15); d = try? Data(contentsOf: f) }
+        if let d, let v = try? JSONDecoder().decode(T.self, from: d) {
             keepSpare(d, of: f)
             return (v, .good)
         }

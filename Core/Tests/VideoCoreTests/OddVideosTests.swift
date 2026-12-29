@@ -472,7 +472,7 @@ final class OddVideosTests: XCTestCase {
         for choice in [SizeChoice.iphone, .memory] {
             for src in [half, late] {
                 guard case .refused(let e) = await make(src, choice) else { XCTFail("\(choice): \(src.lastPathComponent) was made into a new video"); continue }
-                XCTAssertEqual(e.words, "This video could not be read to its end. It may be damaged.")
+                XCTAssertEqual(e.words, "This video could not be read to its end. It may be damaged, or its disk was disconnected.")
             }
             guard case .refused(let f) = await make(blind, choice) else { XCTFail("\(choice): a file without its index was made into a video"); continue }
             XCTAssertEqual(f.words, "Cannot be read as a video")
