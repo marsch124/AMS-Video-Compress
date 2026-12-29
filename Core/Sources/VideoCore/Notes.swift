@@ -95,7 +95,8 @@ public enum NoteFile {
         }
         // It must leave its place, or the next change would write over it. When it cannot be moved it is copied.
         if (try? fm.moveItem(at: f, to: to)) == nil { try? fm.copyItem(at: f, to: to) }
-        for old in aside(f).dropLast(asideKept) { try? fm.removeItem(at: old) }
+        // The one set aside just now always stays, also when the device's clock was put back and older ones sort after it.
+        for old in aside(f).filter({ $0.lastPathComponent != to.lastPathComponent }).dropLast(asideKept - 1) { try? fm.removeItem(at: old) }
         if let s = try? Data(contentsOf: spare(f)), let v = try? JSONDecoder().decode(T.self, from: s) {
             try? s.write(to: f, options: .atomic)
             return (v, .spare)

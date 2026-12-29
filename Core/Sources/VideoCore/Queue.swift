@@ -13,7 +13,14 @@ public enum Place: Codable, Sendable, Hashable {
         case .file(_, let path): "file:" + (Inbox.copyKey(path) ?? path)
         }
     }
-    public static func == (a: Place, b: Place) -> Bool { a.key == b.key }
+    public static func == (a: Place, b: Place) -> Bool {
+        // 0.9: the same id or path is settled at once; only two different paths need the longer look at their keys.
+        switch (a, b) {
+        case (.photos(let x), .photos(let y)): x == y
+        case (.file(_, let x), .file(_, let y)): x == y || a.key == b.key
+        default: false
+        }
+    }
     public func hash(into h: inout Hasher) { h.combine(key) }
     /// A shared video the app holds only for the time it needs it.
     public var isCopy: Bool { if case .file(_, let p) = self { Inbox.isCopy(p) } else { false } }
@@ -138,12 +145,24 @@ public enum Queue {
         return g.flatMap { $0 }
     }
 
+    /// 0.9: the jobs run by run, in the order in which the runs first appear. Sorted out in one pass: looking through the whole
+    /// queue once for each run was slow with hundreds of runs.
+    static func runs(_ jobs: [Job]) -> [[Job]] {
+        var order: [UUID] = [], all: [UUID: [Job]] = [:]
+        for j in jobs { if all[j.run] == nil { order.append(j.run) }; all[j.run, default: []].append(j) }
+        return order.map { all[$0]! }
+    }
+    /// 0.9: for each place the jobs that use it, each job once, in their order.
+    static func users(_ jobs: [Job]) -> [Place: [Job]] {
+        var out: [Place: [Job]] = [:]
+        for j in jobs { for p in Set(j.clips.map(\.place)) { out[p, default: []].append(j) } }
+        return out
+    }
+
     /// The oldest run that is finished and still has a question open.
     /// 0.7: a run whose question waits for its day ("Ask again in a week") is left out until then.
     public static func runToAsk(_ jobs: [Job], now: Date = Date()) -> [Job] {
-        var seen = Set<UUID>()
-        for j in jobs where seen.insert(j.run).inserted {
-            let run = jobs.filter { $0.run == j.run }
+        for run in runs(jobs) {
             let over = run.allSatisfy { [.done, .failed, .skipped].contains($0.state) }
             if over, run.contains(where: { $0.asked < 2 }), !run.contains(where: { ($0.askAt ?? .distantPast) > now }) { return run }
         }
@@ -155,13 +174,15 @@ public enum Queue {
         var out: [Place] = []
         // A test minute is only a piece to look at: it never lets its old video go.
         let whole = run.filter { $0.test != true }, runs = Set(whole.map(\.run)), ids = Set(whole.map(\.id))
-        for clip in whole.flatMap(\.clips) where !out.contains(clip.place) && !clip.place.isCopy {
-            let uses = { (j: Job) in j.clips.contains { $0.place == clip.place } }
-            let users = all.filter(uses)
+        // 0.9: who uses which video is worked out once, not anew for every video: a queue of 500 took half a second at every redraw.
+        let usesHere = Queue.users(whole), usesAll = Queue.users(all)
+        var seen = Set<Place>()
+        for clip in whole.flatMap(\.clips) where !clip.place.isCopy && seen.insert(clip.place).inserted {
+            let users = usesAll[clip.place] ?? []
             // The old video was already removed through another card.
             if users.contains(where: { $0.oldGone?.contains(clip.place) == true }) { continue }
             // A size that was tried again still belongs to the run it came from: while it is not made, that run's old video stays.
-            let mine = whole.filter(uses) + users.filter { !ids.contains($0.id) && $0.test != true && $0.origin.map(runs.contains) == true }
+            let mine = (usesHere[clip.place] ?? []) + users.filter { !ids.contains($0.id) && $0.test != true && $0.origin.map(runs.contains) == true }
             if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), users.allSatisfy({ [.done, .failed, .skipped].contains($0.state) }) { out.append(clip.place) }
         }
         return out
@@ -180,11 +201,12 @@ public enum Queue {
     /// The app's own copies of shared videos that nobody needs any more: all made, and no job left with them.
     public static func spentCopies(_ run: [Job], left: [Job]) -> [Place] {
         var out: [Place] = []
-        for p in run.flatMap(\.clips).map(\.place) where p.isCopy && !out.contains(p) {
-            let uses = { (j: Job) in j.clips.contains { $0.place == p } }
+        let usesHere = users(run), usesLeft = users(left)
+        var seen = Set<Place>()
+        for p in run.flatMap(\.clips).map(\.place) where p.isCopy && seen.insert(p).inserted {
             // A test minute never uses a copy up: the whole video is still to be made from it.
-            let mine = run.filter { uses($0) && $0.test != true }
-            if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), !left.contains(where: uses) { out.append(p) }
+            let mine = (usesHere[p] ?? []).filter { $0.test != true }
+            if !mine.isEmpty, mine.allSatisfy({ $0.state == .done && $0.made != nil }), usesLeft[p] == nil { out.append(p) }
         }
         return out
     }
