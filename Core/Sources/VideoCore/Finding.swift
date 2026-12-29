@@ -100,8 +100,17 @@ public enum Find {
         for v in all where !v.ours {
             guard let d = v.date else { continue }
             let t = Int(d.timeIntervalSince1970.rounded())
-            let copies = [t - 1, t, t + 1].flatMap { made[$0] ?? [] }.filter { abs($0.seconds - v.seconds) < 0.6 && $0.bytes < v.bytes && abs(($0.date ?? d).timeIntervalSince(d)) < 1.5 }
-            if !copies.isEmpty { out[v.id] = copies.map(\.id) }
+            // In small typed steps: GitHub's Mac could not work out the one long line.
+            var near: [Seen] = []
+            for s in [t - 1, t, t + 1] { near.append(contentsOf: made[s] ?? []) }
+            var copies: [String] = []
+            for c in near {
+                let sameLength: Bool = abs(c.seconds - v.seconds) < 0.6
+                let lighter: Bool = c.bytes < v.bytes
+                let apart: TimeInterval = abs((c.date ?? d).timeIntervalSince(d))
+                if sameLength && lighter && apart < 1.5 { copies.append(c.id) }
+            }
+            if !copies.isEmpty { out[v.id] = copies }
         }
         return out
     }
