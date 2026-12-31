@@ -257,7 +257,7 @@ struct NameRunSheet: View {
         let inPhotos = videos.contains { v in v.jobs.contains { j in if case .photos? = j.made { j.state == .done } else { false } } }
         VStack(spacing: 7) {
             SheetHead(title: "Name all \(videos.count)", canSave: !typed.isEmpty && !videos.isEmpty, cancel: { dismiss() }) { app.nameRun(run, typed, then); dismiss() }
-            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("One name, like Summer 2026", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)).accessibilityIdentifier("run-name-field") }.card(7)
+            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("One name, like Summer 2026", text: $name).textFieldStyle(.seen).font(.title3.weight(.semibold)).accessibilityIdentifier("run-name-field") }.card(7)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) { Badge(symbol: "number", colour: Look.brown); Text("After the name").font(.headline) }
                 HStack(spacing: 6) {

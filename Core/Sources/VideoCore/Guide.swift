@@ -27,6 +27,9 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.9.1", date: "31 Dec 2026", new: [], changed: [], fixed: [
+            "Boxes to type in. Before: the name, the joined video’s name, your own size and the one name for all looked like the lines you only read, and at night the New tag box almost disappeared. Now: each is a clear box, by day and by night.",
+        ]),
         Entry(version: "0.9", date: "29 Dec 2026", new: [
             "Hardening: your 12 picks of 29 Dec. No new feature for making videos smaller; the app is harder to break, and it says more when something goes wrong.",
             "Check this Mac (pick 1): Settings › Checks › “Check this Mac” (on iPhone and iPad: “Check this iPhone”, “Check this iPad”). One button, “Run the check”: the app draws an invented video of 3 seconds and takes it through the whole real path. On the Mac 9 steps: draw it, make it smaller, save it in the folder for new files, the Finder tag, the Finder comment, the second copy, remove an old video, put it back, tidy up. On iPhone and iPad 4 steps: draw, make, save in Files, tidy up. Each step gets a green tick, or a red warning sign with the reason, or a grey line when it is not part of the run (a switch that is off in Settings). It takes less than a minute, touches none of your videos, adds nothing to Photos, and removes everything again. “Copy result” copies all lines.",

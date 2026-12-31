@@ -1,0 +1,4 @@
+0.9.1 — boxes you type in
+
+1. Open a video's Name and tags: the name and New tag stand in clear boxes.
+2. Join, Largest size and Name all: the same.

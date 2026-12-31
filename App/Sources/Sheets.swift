@@ -35,7 +35,7 @@ struct NameSheet: View {
             }
             Scroll { VStack(spacing: 7) {
                 Thumb(place: place, id: id + "·big", width: nil, height: 180, side: 1000)
-                HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)).accessibilityIdentifier("name-field") }.card(7)
+                HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.seen).font(.title3.weight(.semibold)).accessibilityIdentifier("name-field") }.card(7)
                 if let hint { Text(hint).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("name-hint") }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) { Badge(symbol: "tag.fill", colour: Look.brown); Text("Tags").font(.headline) }
@@ -44,7 +44,7 @@ struct NameSheet: View {
                         Button { if on { tags.removeAll { $0 == t } } else { tags.append(t) } } label: { HStack(spacing: 4) { if on { Image(systemName: "checkmark") }; Text(t) } }
                             .buttonStyle(Pill(colour: [Look.blue, Look.green, Look.violet, Look.brown, Look.plum, Look.indigo][(app.knownTags.firstIndex(of: t) ?? 0) % 6], filled: on)).accessibilityIdentifier("tag-\(t)").accessibilityAddTraits(on ? .isSelected : [])
                     } }
-                    HStack { TextField("New tag", text: $fresh).textFieldStyle(.roundedBorder).onSubmit(takeFresh); Button(action: takeFresh) { SymbolLabel("Add", "plus") }.buttonStyle(Pill(colour: Look.act, soft: true)).disabled(fresh.trimmingCharacters(in: .whitespaces).isEmpty) }
+                    HStack { TextField("New tag", text: $fresh).textFieldStyle(.seen).onSubmit(takeFresh); Button(action: takeFresh) { SymbolLabel("Add", "plus") }.buttonStyle(Pill(colour: Look.act, soft: true)).disabled(fresh.trimmingCharacters(in: .whitespaces).isEmpty) }
                     Text(isPhoto ? "In Photos, a tag is an album." : filesLine).font(.caption).foregroundStyle(.secondary)
                 }.card(7)
                 HStack(spacing: 10) { Badge(symbol: "calendar", colour: Look.indigo); VStack(alignment: .leading, spacing: 0) { Text("Date, kept").font(.caption).foregroundStyle(.secondary); Text(date?.formatted(date: .long, time: .shortened) ?? "No date").font(.headline) } }.card(7)
@@ -87,7 +87,7 @@ struct JoinSheet: View {
     var body: some View {
         VStack(spacing: 7) {
             SheetHead(title: "Join", save: "Add to queue", canSave: order.count > 1 && !app.sizes.isEmpty, cancel: { dismiss() }) { let n = name.trimmingCharacters(in: .whitespaces); dismiss(); app.addJoined(order, name: n.isEmpty ? "Joined" : n) }
-            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.plain).font(.title3.weight(.semibold)) }.card(7)
+            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.blue); TextField("Name", text: $name).textFieldStyle(.seen).font(.title3.weight(.semibold)) }.card(7)
             HStack { Heading(word: "\(order.count) videos · \(Words.time(order.reduce(0) { $0 + app.readFacts($1).seconds }))", symbol: "arrow.triangle.merge", colour: Look.plum); ForEach(SizeChoice.allCases.filter(app.sizes.contains)) { SizeTag(c: $0) } }
             if order.contains(where: { app.turn($0) != nil || app.fast($0) != nil }) { Note(words: "A joined video is not turned and is no time-lapse: the videos go in as they are.", symbol: "arrow.triangle.merge", colour: Look.plum).accessibilityIdentifier("join-plain") }
             Scroll { VStack(spacing: 5) { ForEach(order) { v in
@@ -115,7 +115,7 @@ struct LimitSheet: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach([10, 25, 100, 250, 500, 1000], id: \.self) { n in Button { mb = n; own = "" } label: { Text("\(n) MB") }.buttonStyle(Pill(colour: Look.plum, big: true, wide: true, chosen: own.isEmpty && mb == n)) }
             }
-            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.plum); TextField("Another size", text: $own).textFieldStyle(.plain).font(.title3)
+            HStack(spacing: 10) { Badge(symbol: "pencil", colour: Look.plum); TextField("Another size", text: $own).textFieldStyle(.seen).font(.title3)
                 #if os(iOS)
                 .keyboardType(.numberPad)
                 #endif
