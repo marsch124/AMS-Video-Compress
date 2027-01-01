@@ -10,8 +10,8 @@ settings:
     DEVELOPMENT_TEAM: D24ENP83QQ
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.9.1"
-    CURRENT_PROJECT_VERSION: "11"
+    MARKETING_VERSION: "0.9.2"
+    CURRENT_PROJECT_VERSION: "12"
     APP_ID: com.schabbauer.AMSVideoCompress
 packages:
   VideoCore: { path: Core }
@@ -144,6 +144,19 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
           NSExtensionAttributes:
             NSExtensionActivationRule: { NSExtensionActivationSupportsMovieWithMaxCount: 200 }
+  AMSVideoCompressTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    sources: [UnitTests]
+    dependencies:
+      - target: AMSVideoCompress
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.schabbauer.AMSVideoCompressTests
+        TEST_HOST[sdk=iphone*]: $(BUILT_PRODUCTS_DIR)/AMS Video Compress.app/AMSVideoCompress
+        TEST_HOST[sdk=macosx*]: $(BUILT_PRODUCTS_DIR)/AMS Video Compress.app/Contents/MacOS/AMSVideoCompress
+        BUNDLE_LOADER: $(TEST_HOST)
   AMSVideoCompressUITests:
     type: bundle.ui-testing
     supportedDestinations: [iOS, macOS]
@@ -158,4 +171,4 @@ targets:
 schemes:
   AMSVideoCompress:
     build: { targets: { AMSVideoCompress: all } }
-    test: { targets: [AMSVideoCompressUITests] }
+    test: { targets: [AMSVideoCompressTests, AMSVideoCompressUITests] }

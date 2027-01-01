@@ -26,11 +26,12 @@ struct NameSheet: View {
     }
     /// What a new name means for a video that is saved already.
     private var hint: String?
-    @State private var name = ""; @State private var tags: [String] = []; @State private var fresh = ""
+    @State private var name = ""; @State private var tags: [String] = []
+    /// The list of tags is open: Escape and Return belong to it then.
+    @State private var choosing = false
     var body: some View {
         VStack(spacing: 7) {
-            SheetHead(title: "Name and tags", cancel: { dismiss() }) {
-                takeFresh()
+            SheetHead(title: "Name and tags", waiting: choosing, cancel: { dismiss() }) {
                 save(name.trimmingCharacters(in: .whitespaces), tags); dismiss()
             }
             Scroll { VStack(spacing: 7) {
@@ -39,12 +40,17 @@ struct NameSheet: View {
                 if let hint { Text(hint).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).accessibilityIdentifier("name-hint") }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) { Badge(symbol: "tag.fill", colour: Look.brown); Text("Tags").font(.headline) }
-                    Flow { ForEach(app.knownTags, id: \.self) { t in
-                        let on = tags.contains(t)
-                        Button { if on { tags.removeAll { $0 == t } } else { tags.append(t) } } label: { HStack(spacing: 4) { if on { Image(systemName: "checkmark") }; Text(t) } }
-                            .buttonStyle(Pill(colour: [Look.blue, Look.green, Look.violet, Look.brown, Look.plum, Look.indigo][(app.knownTags.firstIndex(of: t) ?? 0) % 6], filled: on)).accessibilityIdentifier("tag-\(t)").accessibilityAddTraits(on ? .isSelected : [])
-                    } }
-                    HStack { TextField("New tag", text: $fresh).textFieldStyle(.seen).onSubmit(takeFresh); Button(action: takeFresh) { SymbolLabel("Add", "plus") }.buttonStyle(Pill(colour: Look.act, soft: true)).disabled(fresh.trimmingCharacters(in: .whitespaces).isEmpty) }
+                    Flow {
+                        // The tags on this video; a click takes one off. All others are in the list.
+                        ForEach(tags, id: \.self) { t in
+                            Button { tags.removeAll { $0 == t } } label: { HStack(spacing: 4) { Image(systemName: "checkmark"); Text(t).lineLimit(1) } }
+                                .buttonStyle(Pill(colour: [Look.blue, Look.green, Look.violet, Look.brown, Look.plum, Look.indigo][(app.knownTags.firstIndex(of: t) ?? 0) % 6], filled: true)).accessibilityIdentifier("tag-\(t)").accessibilityAddTraits(.isSelected)
+                        }
+                        Button { choosing = true } label: { HStack(spacing: 5) { Image(systemName: "plus"); Text("Choose tags"); Image(systemName: "chevron.down").imageScale(.small) } }
+                            .buttonStyle(Pill(colour: Look.brown, soft: true)).accessibilityIdentifier("tags")
+                            .searchPick(isPresented: $choosing, items: Picks.tags(known: app.knownTags, on: tags), chosen: Set(tags), several: true, tint: Look.brown,
+                                        words: tagWords, key: "tags", add: addTag) { t in if tags.contains(t) { tags.removeAll { $0 == t } } else { tags.append(t) } }
+                    }
                     Text(isPhoto ? "In Photos, a tag is an album." : filesLine).font(.caption).foregroundStyle(.secondary)
                 }.card(7)
                 HStack(spacing: 10) { Badge(symbol: "calendar", colour: Look.indigo); VStack(alignment: .leading, spacing: 0) { Text("Date, kept").font(.caption).foregroundStyle(.secondary); Text(date?.formatted(date: .long, time: .shortened) ?? "No date").font(.headline) } }.card(7)
@@ -60,7 +66,8 @@ struct NameSheet: View {
         "Tags on files are kept on the Mac only."
         #endif
     }
-    private func takeFresh() { let t = fresh.trimmingCharacters(in: .whitespaces); guard !t.isEmpty else { return }; app.newTag(t); if let k = app.knownTags.first(where: { $0.caseInsensitiveCompare(t) == .orderedSame }), !tags.contains(k) { tags.append(k) }; fresh = "" }
+    private var tagWords: PickWords { var w = PickWords.english; w.search = "Search or type a new tag"; w.empty = "No tags yet. Type one."; return w }
+    private func addTag(_ typed: String) { let t = typed.trimmingCharacters(in: .whitespaces); guard !t.isEmpty else { return }; app.newTag(t); if let k = app.knownTags.first(where: { $0.caseInsensitiveCompare(t) == .orderedSame }), !tags.contains(k) { tags.append(k) } }
 }
 
 struct Flow: Layout {
@@ -167,6 +174,8 @@ struct PlayerSheet: View {
 struct FilterSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    /// A list of the filters is open: Escape belongs to it then.
+    @State private var listOpen = false
     var body: some View {
         VStack(spacing: 7) {
             HStack {
@@ -175,9 +184,9 @@ struct FilterSheet: View {
                     Text("\(app.shown.count) \(app.shown.count == 1 ? "video" : "videos") · \(Words.size(app.shownBytes))").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("filter-found")
                 }
                 Spacer()
-                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.cancelAction).accessibilityIdentifier("filters-done")
+                Button { dismiss() } label: { SymbolLabel("Done", "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(listOpen ? nil : .cancelAction).accessibilityIdentifier("filters-done")
             }
-            Scroll { FilterPanel() }.scrollBounceBehavior(.basedOnSize)
+            Scroll { FilterPanel(listOpen: $listOpen) }.scrollBounceBehavior(.basedOnSize)
         }.paper().macSheet(460, 420).presentationDetents([.medium, .large])
     }
 }

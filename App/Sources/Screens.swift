@@ -128,6 +128,11 @@ struct VideosPane: View {
 
 /// Everything that sorts or narrows the list, each with its own colour (0.5). A filter that would show nothing is not offered.
 struct FilterPanel: View {
+    @State private var choosingCamera = false
+    @State private var choosingAlbum = false
+    @State private var choosingWhen = false
+    /// Tells the page around the filters that one of the three lists is open.
+    var listOpen: Binding<Bool>? = nil
     @Environment(AppModel.self) private var app
     var body: some View {
         let f = app.finding, n = app.counts
@@ -174,6 +179,7 @@ struct FilterPanel: View {
             }
         }
         .card(8).boxID("filters")
+        .onChange(of: choosingCamera || choosingAlbum || choosingWhen) { _, o in listOpen?.wrappedValue = o }
     }
     private var showsLeft: Bool {
         #if os(macOS)
@@ -203,33 +209,46 @@ struct FilterPanel: View {
     private func chip(_ w: String, _ s: String, _ c: Color, _ on: Bool, _ id: String, _ go: @escaping () -> Void) -> some View {
         Button(action: go) { SymbolLabel(w, s) }.buttonStyle(Pill(colour: c, chosen: on)).accessibilityIdentifier("find-" + id).accessibilityAddTraits(on ? .isSelected : [])
     }
-    /// A button that opens a list to choose from; filled and named by the choice while one is made.
-    private func pick<C: View>(_ w: String, _ s: String, _ c: Color, _ on: Bool, _ id: String, @ViewBuilder _ content: () -> C) -> some View {
-        Menu(content: content) { HStack(spacing: 5) { Image(systemName: s).imageScale(.large); Text(w); Image(systemName: "chevron.down").imageScale(.small) } }
-            .menuStyle(.button).buttonStyle(Pill(colour: c, chosen: on)).menuIndicator(.hidden).fixedSize().accessibilityIdentifier("find-" + id)
+    /// A button that opens a list with a search field (SearchPick); filled and named by the choice while one is made.
+    private func pick(_ w: String, _ s: String, _ c: Color, _ on: Bool, _ id: String, _ open: @escaping () -> Void) -> some View {
+        Button(action: open) { HStack(spacing: 5) { Image(systemName: s).imageScale(.large); Text(w).lineLimit(1); Image(systemName: "chevron.down").imageScale(.small) } }
+            .buttonStyle(Pill(colour: c, chosen: on)).accessibilityIdentifier("find-" + id)
     }
     private var cameras: some View {
         let f = app.finding
-        return pick(f.camera ?? "Camera", "camera.fill", Look.gold, f.camera != nil, "camera") {
-            if f.camera != nil { Button("All cameras") { app.finding.camera = nil } }
-            ForEach(app.cameraList) { c in let w = "\(c.name) · \(c.videos) \(c.videos == 1 ? "video" : "videos")"; Button(w) { app.finding.camera = c.name } }
-        }
+        return pick(f.camera ?? "Camera", "camera.fill", Look.gold, f.camera != nil, "camera") { choosingCamera = true }
+            .searchPick(isPresented: $choosingCamera, items: Picks.cameras(app.cameraList.map { ($0.name, $0.videos) }, chosen: app.finding.camera),
+                        chosen: app.finding.camera.map { [$0] } ?? [], tint: Look.gold, key: "find-camera") { app.finding.camera = $0 }
+            // A list that empties takes its button away while open: Escape must not stay blocked.
+            .onDisappear { choosingCamera = false }
     }
     private var albums: some View {
         let f = app.finding
-        return pick(f.album?.title ?? "Album", "rectangle.stack.fill", Look.navy, f.album != nil, "album") {
-            if f.album != nil { Button("All albums") { app.pick(album: nil) } }
-            ForEach(app.albums) { a in let w = "\(a.title) · \(a.videos) \(a.videos == 1 ? "video" : "videos")"; Button(w) { app.pick(album: a) } }
-        }
+        return pick(f.album?.title ?? "Album", "rectangle.stack.fill", Look.navy, f.album != nil, "album") { choosingAlbum = true }
+            .searchPick(isPresented: $choosingAlbum, items: Picks.albums(app.albums.map { ($0.id, $0.title, $0.videos) }, chosen: app.finding.album.map { ($0.id, $0.title) }),
+                        chosen: app.finding.album.map { [$0.id] } ?? [], tint: Look.navy, key: "find-album") { id in
+                guard let id else { app.pick(album: nil); return }
+                if let a = app.albums.first(where: { $0.id == id }) { app.pick(album: a) }
+            }
+            .onDisappear { choosingAlbum = false }
     }
     private var years: some View {
         let f = app.finding
         func set(_ y: Int?, _ t: Find.Trip?) { var x = app.finding; x.year = y; x.trip = t; app.finding = x }
-        return pick(f.trip.map(app.word) ?? f.year.map { String($0) } ?? (app.trips.isEmpty ? "Year" : "Year or trip"), "calendar", Look.blue, f.year != nil || f.trip != nil, "when") {
-            if f.year != nil || f.trip != nil { Button("Any time") { set(nil, nil) } }
-            Section("Year") { ForEach(app.yearList) { y in let w = "\(String(y.year)) · \(y.videos) \(y.videos == 1 ? "video" : "videos")"; Button(w) { set(y.year, nil) } } }
-            if !app.trips.isEmpty { Section("Trip") { ForEach(app.trips.prefix(40)) { t in let w = app.word(t); Button(w) { set(nil, t) } } } }
+        func items() -> [PickItem<WhenChoice>] {
+            Picks.when(years: app.yearList.map { ($0.year, $0.videos) }, trips: app.trips.prefix(40).map { ($0.id, app.word($0)) },
+                       year: app.finding.year, trip: app.finding.trip.map { ($0.id, app.word($0)) })
         }
+        let chosen: Set<WhenChoice> = f.trip.map { [.trip($0.id)] } ?? f.year.map { [.year($0)] } ?? []
+        return pick(f.trip.map(app.word) ?? f.year.map { String($0) } ?? (app.trips.isEmpty ? "Year" : "Year or trip"), "calendar", Look.blue, f.year != nil || f.trip != nil, "when") { choosingWhen = true }
+            .searchPick(isPresented: $choosingWhen, items: items(), chosen: chosen, tint: Look.blue, key: "find-when") { c in
+                switch c {
+                case .any: set(nil, nil)
+                case .year(let y): set(y, nil)
+                case .trip(let id): if let t = app.trips.first(where: { $0.id == id }) { set(nil, t) }
+                }
+            }
+            .onDisappear { choosingWhen = false }
     }
 }
 extension Notification.Name { static let pickFiles = Notification.Name("pickFiles") }

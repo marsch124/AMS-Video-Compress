@@ -285,12 +285,12 @@ extension View {
 
 /// The head of every page where something is changed: Cancel, the name, Save. Escape is Cancel.
 struct SheetHead: View {
-    var title: String; var save = "Save"; var canSave = true; var cancel: () -> Void; var done: () -> Void
+    var title: String; var save = "Save"; var canSave = true; var waiting = false; var cancel: () -> Void; var done: () -> Void
     var body: some View {
         HStack {
-            Button { cancel() } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.slate, soft: true)).keyboardShortcut(.cancelAction).accessibilityIdentifier("sheet-cancel")
+            Button { cancel() } label: { SymbolLabel("Cancel", "xmark") }.buttonStyle(Pill(colour: Look.slate, soft: true)).keyboardShortcut(waiting ? nil : .cancelAction).accessibilityIdentifier("sheet-cancel")
             Spacer(); Text(title).font(Look.title).lineLimit(1); Spacer()
-            Button { done() } label: { SymbolLabel(save, "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(.defaultAction).disabled(!canSave).accessibilityIdentifier("sheet-save")
+            Button { done() } label: { SymbolLabel(save, "checkmark") }.buttonStyle(Pill(colour: Look.act)).keyboardShortcut(waiting ? nil : .defaultAction).disabled(!canSave).accessibilityIdentifier("sheet-save")
         }.padding(.bottom, 4)
     }
 }

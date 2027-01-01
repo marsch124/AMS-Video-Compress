@@ -27,6 +27,10 @@ public enum Guide {
 public enum ChangeLog {
     public struct Entry: Sendable, Identifiable, Equatable { public let version: String, date: String, new: [String], changed: [String], fixed: [String]; public var id: String { version } }
     public static let entries: [Entry] = [
+        Entry(version: "0.9.2", date: "1 Jan 2027", new: [], changed: [
+            "A search in every long list. Camera, Album and Year or trip (in the filters): before, each was a plain menu, which can grow longer than the screen. Now each opens a list with a search field on top, ready to type in.",
+            "Tags on “Name and tags”: before, every tag you ever used stood as a button, with a New tag box below. Now the tags on this video stand there (a click takes one off), and “Choose tags” opens the list with a search; a tag that is not there yet is added from the same field.",
+        ], fixed: []),
         Entry(version: "0.9.1", date: "31 Dec 2026", new: [], changed: [], fixed: [
             "Boxes to type in. Before: the name, the joined video’s name, your own size and the one name for all looked like the lines you only read, and at night the New tag box almost disappeared. Now: each is a clear box, by day and by night.",
         ]),

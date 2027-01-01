@@ -126,6 +126,34 @@ final class VideoUITests: XCTestCase {
         see(a.buttons["check-copy"]); a.buttons["check-done"].tap()
         XCTAssertTrue(sum.waitForNonExistence(timeout: 5))
     }
+    /// 0.9.2: "Year or trip" and the tags are lists with a search field: type, pick, see the result.
+    func testSearchInTheLists() {
+        var a = start(["-none"])
+        let rows = a.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video-'"))
+        see(rows.firstMatch, 30)
+        if a.buttons["open-filters"].exists { a.buttons["open-filters"].tap() }
+        let when = a.buttons["find-when"]; see(when); when.tap()
+        let year = String(Calendar.current.component(.year, from: Date()))
+        let field = a.textFields["find-when-search"]; see(field); field.typeText(String(year.suffix(2)))
+        let row = a.buttons["find-when-row-" + year]; see(row); shot("when"); row.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5)); XCTAssertTrue(when.label.contains(year), when.label)
+        a.buttons["find-clear"].tap()
+        a.terminate()
+        a = start(["-open:size", "-sizes:memory"])
+        see(a.buttons["tool-name"]); a.buttons["tool-name"].tap()
+        let tags = a.buttons["tags"]; see(tags); tags.tap()
+        // A name of its own for each run: the tags are remembered.
+        let word = "Boat \(Int(Date().timeIntervalSince1970) % 100000)"
+        let f = a.textFields["tags-search"]; see(f); f.typeText(word)
+        see(a.buttons["tags-add"]); a.buttons["tags-add"].tap()
+        let made = a.buttons["tags-row-" + word]; see(made); XCTAssertTrue(made.isSelected)
+        shot("tags"); a.buttons["tags-cancel"].tap()
+        see(a.buttons["tag-" + word]); shot("name-page")
+        a.buttons["sheet-cancel"].tap()
+    }
+    private func shot(_ name: String) {
+        let x = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); x.name = name; x.lifetime = .keepAlways; add(x)
+    }
     func testCompareChangesTheSize() {
         let a = start(["-open:size", "-sizes:iphone"])
         see(a.buttons["tool-compare"]); a.buttons["tool-compare"].tap()

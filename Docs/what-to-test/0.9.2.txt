@@ -1,0 +1,4 @@
+0.9.2 — a search in every long list
+
+1. Filters: Camera, Album, Year or trip open a list with a search field.
+2. Name and tags: "Choose tags" opens the list; type a new tag there.

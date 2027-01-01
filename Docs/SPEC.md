@@ -1,4 +1,4 @@
-# AMS Video Compress: specification (0.9)
+# AMS Video Compress: specification (0.9.2)
 
 ## 1. Purpose
 Make videos smaller without thinking about technical settings. Mac is the main device; the same app runs on iPad and iPhone.
@@ -266,3 +266,15 @@ One idea on every page, “ink and paper, colour as light”; all of it in `App/
 ## 0.9.1 (11), 31 Dec 2026 — boxes to type in
 
 The name, joined video name, own size, one name for all, and New tag fields stand in one clear box (`SeenBox`, `App/Sources/SeenBox.swift`, `.textFieldStyle(.seen)`), so they read as typeable and not like the read-only "Date, kept" card. The search field keeps its own capsule.
+
+## 0.9.2 (12), 1 Jan 2027: a search in every long list
+
+The shared list `SearchPick` (`App/Sources/SearchPick.swift`, copied unchanged from AMS-Claude-Rules) takes the place of four plain menus and button walls: a search field on top, ready to type in; every typed word must be found, in the name, the second line or the heading; names that begin with what was typed come first. On the Mac and iPad a popover, on iPhone a sheet. What each list holds is worked out in `App/Sources/Picks.swift`.
+
+- **Camera** (filters): one row per camera, the number of videos as second line; “All cameras” on top while one is chosen.
+- **Album** (filters): one row per Photos album with videos; “All albums” on top while one is chosen.
+- **Year or trip** (filters): the years under “Year”, then the newest 40 trips under “Trip”; “Any time” on top while one is chosen.
+- A chosen camera, album, year or trip that is not among the offered ones any more stays in the list.
+- **Tags** (“Name and tags”): the page shows only the tags on this video (click = off) and the button “Choose tags”. The list ticks several and stays open until Done; a name that is not there yet is added with the “Add …” row, and is then ticked. While the list is open, the page’s Escape (Cancel) and Return (Save) wait. The separate “New tag” box is gone.
+
+The filter buttons keep their identifiers (`find-camera`, `find-album`, `find-when`); the rows are `<identifier>-row-<name>`, the tag list uses `tags`.
